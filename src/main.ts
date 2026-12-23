@@ -1,0 +1,129 @@
+// =============================================================================
+//  src/main.ts
+//
+//  浏览器入口：启动序列 + rAF 帧循环。
+//
+//  【启动顺序（D12）】
+//    await Lua.create → 装库 → 挂 content 到 MEMFS → 装 wag.* → 跑引导脚本
+//    → 建平台接线 → 进 rAF 循环
+//
+//  【帧循环（D26 / D30）】
+//    · rAF 回调里判断是否到 next_due，到期跑一帧
+//    · 隐藏标签页时 rAF 停；恢复时重置节拍基准（不补跑）
+//    · 每帧轮询手柄、同步尺寸
+//
+//  【content 怎么进浏览器】
+//    用 Vite 的 import.meta.glob(?raw) 在构建期把 content/ 下的 .lua 打成
+//    字符串表。这样开发与构建都能拿到同样的内容，不依赖运行时 fetch。
+// =============================================================================
+
+import { boot } from './boot/boot';
+import type { ContentProvider } from './boot/boot';
+import { EngineHost } from './engine/loop';
+import { BrowserPlatform } from './platform/browser';
+
+// -----------------------------------------------------------------------------
+//  内容提供者（Vite 的 raw 导入）
+// -----------------------------------------------------------------------------
+
+/// 构建期把 content/ 下的 .lua 全部打成字符串（键是相对仓库根的路径）。
+const RAW_CONTENT = import.meta.glob('../content/**/*.lua', {
+    query: '?raw',
+    import: 'default',
+    eager: true,
+}) as Record<string, string>;
+
+/// 用 raw 内容表提供 content/ 文件。
+///
+/// 【路径换算】glob 的键形如 `../content/Luminosa/WagLib/init.lua`；
+///   清单里的相对路径是 `Luminosa/WagLib/init.lua`。这里按后缀匹配。
+function bundleContentProvider(): ContentProvider {
+    // 返回提供者。
+    return {
+        async read(rel: string): Promise<string> {
+            // 拼出 glob 的键。
+            const key = `../content/${rel}`;
+            // 取内容；没有就报错。
+            const text = RAW_CONTENT[key];
+            if (text === undefined) {
+                throw new Error(`[boot] 找不到内容文件：${rel}`);
+            }
+            // 返回文本。
+            return text;
+        },
+    };
+}
+
+// -----------------------------------------------------------------------------
+//  启动
+// -----------------------------------------------------------------------------
+
+/// 启动引擎并进入帧循环。
+async function main(): Promise<void> {
+    // 取 canvas 元素。
+    const canvas = document.getElementById('canvas') as HTMLCanvasElement | null;
+    // 没有 canvas：直接失败。
+    if (canvas === null) {
+        throw new Error('[boot] 找不到 #canvas 元素');
+    }
+    // wasm 地址：Vite 把 wasm 当静态资源处理。
+    const wasmUri = new URL('../third_party/wasmoon-lua5.1/dist/liblua5.1.wasm', import.meta.url).href;
+    // 启动（异步部分）。
+    const { lua, engine } = await boot(wasmUri, bundleContentProvider());
+    // 建平台接线（渲染器 + DOM 输入）。
+    const platform = new BrowserPlatform(canvas, engine);
+    // 建帧循环宿主。
+    const host = new EngineHost(engine, lua, platform.renderer);
+    // 把窗口事件接到 DOM 输入。
+    host.setWindowEventsProvider(() => platform.domInput.consumeWindowEvents());
+
+    // ---- rAF 循环 ----
+    // 是否在运行（隐藏标签页时停）。
+    let running = true;
+    // 请求下一帧。
+    const tick = (nowMs: number): void => {
+        // 不在运行：停止。
+        if (!running) {
+            return;
+        }
+        // 轮询手柄（D59）。
+        platform.poll();
+        // 同步尺寸（ResizeObserver 也会触发；这里兜底）。
+        platform.syncSizes();
+        // 判断是否到期：due 为 0 或已到期。
+        const due = host.pipeline.nextDue();
+        if (due === 0 || nowMs >= due) {
+            // 跑一帧。
+            host.runFrame(nowMs);
+        }
+        // 请求下一帧。
+        requestAnimationFrame(tick);
+    };
+    // 启动循环。
+    requestAnimationFrame(tick);
+
+    // 页面可见性变化：隐藏时停循环，恢复时重置节拍基准（D30）。
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+            // 隐藏：暂停循环。
+            running = false;
+        } else {
+            // 恢复：重置节拍基准并重启循环。
+            host.pipeline.resetRateBase();
+            running = true;
+            requestAnimationFrame(tick);
+        }
+    });
+}
+
+// 启动并捕获启动失败（显示错误界面）。
+main().catch((e) => {
+    // 把错误打到控制台。
+    console.error('[boot] 启动失败：', e);
+    // 尝试在页面上显示（简单错误页）。
+    const pre = document.createElement('pre');
+    pre.style.color = '#f66';
+    pre.style.whiteSpace = 'pre-wrap';
+    pre.textContent = `启动失败：${e instanceof Error ? e.message : String(e)}`;
+    document.body.appendChild(pre);
+});

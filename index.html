@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LuaWAG Web</title>
+    <style>
+        /* 页面铺满：canvas 默认按窗口大小；游戏自己用 set_window_size 改 CSS 尺寸。 */
+        html, body {
+            margin: 0;
+            padding: 0;
+            height: 100%;
+            overflow: hidden;
+            background: #000;
+        }
+        /* canvas：铺满窗口；像素尺寸由 platform/canvas.ts 按 DPR 设置。 */
+        #canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+            background: #000;
+            outline: none;
+        }
+    </style>
+</head>
+<body>
+    <!-- 游戏画布：渲染与输入都针对它。 -->
+    <canvas id="canvas" tabindex="0"></canvas>
+    <!-- 入口模块。 -->
+    <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
