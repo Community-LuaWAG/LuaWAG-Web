@@ -26,27 +26,27 @@ import { BrowserPlatform } from './platform/browser';
 //  内容提供者（Vite 的 raw 导入）
 // -----------------------------------------------------------------------------
 
-/// 构建期把 content/ 下的 .lua 全部打成字符串（键是相对仓库根的路径）。
-const RAW_CONTENT = import.meta.glob('../content/**/*.lua', {
+/// 构建期把 content/ 与 Projects/ 下的 .lua 全部打成字符串。
+///
+/// 【键】glob 的键形如 `../content/Luminosa/WagLib/init.lua`；
+///   清单里的 source 是 `content/Luminosa/WagLib/init.lua`，拼上前缀即可。
+const RAW_CONTENT = import.meta.glob(['../content/**/*.lua', '../Projects/**/*.lua'], {
     query: '?raw',
     import: 'default',
     eager: true,
 }) as Record<string, string>;
 
-/// 用 raw 内容表提供 content/ 文件。
-///
-/// 【路径换算】glob 的键形如 `../content/Luminosa/WagLib/init.lua`；
-///   清单里的相对路径是 `Luminosa/WagLib/init.lua`。这里按后缀匹配。
+/// 用 raw 内容表提供文件。
 function bundleContentProvider(): ContentProvider {
     // 返回提供者。
     return {
-        async read(rel: string): Promise<string> {
+        async read(source: string): Promise<string> {
             // 拼出 glob 的键。
-            const key = `../content/${rel}`;
+            const key = `../${source}`;
             // 取内容；没有就报错。
             const text = RAW_CONTENT[key];
             if (text === undefined) {
-                throw new Error(`[boot] 找不到内容文件：${rel}`);
+                throw new Error(`[boot] 找不到内容文件：${source}`);
             }
             // 返回文本。
             return text;

@@ -21,7 +21,7 @@ import { LuaState } from '../lua/state';
 import { Engine } from '../engine/engine';
 import type { ApiContext } from '../api/context';
 import { makeApiContext } from '../api/context';
-import { CONTENT_FILES } from '../generated/preload-manifest';
+import { PRELOAD_ENTRIES } from '../generated/preload-manifest';
 import { installLogApi } from '../api/log';
 import { installEngineApi } from '../api/engine';
 import { installTimeApi } from '../api/time';
@@ -35,12 +35,12 @@ import { openWag } from '../lua/bind';
 /// 虚拟安装根。
 export const INSTALL_ROOT = '/game';
 
-/// 内容提供者：把相对路径变成文件内容。
+/// 内容提供者：把仓库里的路径变成文件内容。
 ///
-/// 【为什么注入】Node 测试用 fs 读，浏览器用 fetch 读；boot 不关心来源。
+/// 【为什么注入】Node 测试用 fs 读，浏览器用构建期 raw 导入；boot 不关心来源。
 export interface ContentProvider {
-    /// 取一个文件的内容（相对 content/ 的路径，例如 `Luminosa/WagLib/init.lua`）。
-    read(relPath: string): Promise<string>;
+    /// 取一个文件的内容（相对仓库根的路径，例如 `content/Luminosa/WagLib/init.lua`）。
+    read(sourcePath: string): Promise<string>;
 }
 
 /// 启动结果。
@@ -65,11 +65,11 @@ export async function boot(wasmUri: string, provider: ContentProvider): Promise<
     // 3) 构造绑定上下文。
     const api = makeApiContext(lua, engine);
     // 4) 把内容字节挂进 MEMFS（模型 A：只挂字节，不解码）。
-    for (const rel of CONTENT_FILES) {
+    for (const entry of PRELOAD_ENTRIES) {
         // 读内容（文本）。
-        const content = await provider.read(rel);
+        const content = await provider.read(entry.source);
         // 挂到虚拟根下。
-        lua.mountFile(`${INSTALL_ROOT}/${rel}`, content);
+        lua.mountFile(`${INSTALL_ROOT}/${entry.virtual}`, content);
     }
     // 5) 在全局 wag 表上注册所有 API。
     openWag(api.luaCtx);

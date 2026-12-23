@@ -22,11 +22,11 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(here, '..');
 const WASM_URI = path.join(ROOT, 'third_party', 'wasmoon-lua5.1', 'dist', 'liblua5.1.wasm');
 
-/// 用 Node fs 读 content/ 的提供者。
+/// 用 Node fs 读仓库内文件的提供者（source 是相对仓库根的路径）。
 const fsProvider: ContentProvider = {
-    async read(rel: string): Promise<string> {
-        // 读 content/ 下的文件（UTF-8 文本）。
-        return readFileSync(path.join(ROOT, 'content', rel), 'utf8');
+    async read(source: string): Promise<string> {
+        // 读仓库根下的文件（UTF-8 文本）。
+        return readFileSync(path.join(ROOT, source), 'utf8');
     },
 };
 

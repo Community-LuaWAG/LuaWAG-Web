@@ -128,6 +128,8 @@ export class Renderer {
     private items: DrawItem[] = [];
     /// 收集序号。
     private sequence = 0;
+    /// 本帧逻辑→目标窗口的变换（列主序 2×3；与原生 transform_ 同义）。
+    private logicalToWindow = { m00: 1, m01: 0, m10: 0, m11: 1, m02: 0, m12: 0 };
     /// 本帧逻辑→像素的变换矩阵（列主序 3×3）。
     private pixelToNdc = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
     /// 本帧内部目标尺寸。
@@ -224,10 +226,18 @@ export class Renderer {
     ///
     /// @param renderW 内部目标宽
     /// @param renderH 内部目标高
-    /// @param viewport 逻辑 render 矩形（世界可见范围）
-    beginFrame(renderW: number, renderH: number, viewport: { l: number; b: number; w: number; h: number }): void {
+    /// @param viewport 屏幕矩形（逻辑 render 映射后的目标窗口盒；getViewportRect）
+    /// @param transform 逻辑→目标窗口的变换（getTransform）
+    beginFrame(
+        renderW: number,
+        renderH: number,
+        viewport: { l: number; b: number; w: number; h: number },
+        transform: { m00: number; m01: number; m10: number; m11: number; m02: number; m12: number },
+    ): void {
         // 取 gl。
         const gl = this.gl;
+        // 记录本帧的逻辑→窗口变换（收集顶点时用）。
+        this.logicalToWindow = transform;
         // 确保内部目标尺寸正确。
         this.resizeTarget(renderW, renderH);
         // 记录本帧帧缓冲尺寸。
@@ -359,6 +369,21 @@ export class Renderer {
     /// @param y 位置 y
     /// @param w 宽
     /// @param h 高
+    /// 把逻辑坐标变换成目标窗口坐标（与原生 transform_.apply_* 同义）。
+    ///
+    /// 【为什么在收集时做】原版 draw_vertices / draw_image 在收集顶点时就把
+    ///   逻辑坐标映到目标窗口坐标（renderer.cpp 的 `t.apply_x`）；之后
+    ///   pixel→NDC 只管窗口坐标 → NDC。少这一步，画面会挤在左上角。
+    private toWindow(x: number, y: number): { x: number; y: number } {
+        // 取本帧变换。
+        const t = this.logicalToWindow;
+        // 按仿射公式映射。
+        return {
+            x: t.m00 * x + t.m01 * y + t.m02,
+            y: t.m10 * x + t.m11 * y + t.m12,
+        };
+    }
+
     /// @param src 取图矩形（可选）
     drawImage(
         image: number,
@@ -381,17 +406,22 @@ export class Renderer {
         const sv = src?.v ?? 0;
         const sw = src?.w ?? img?.w ?? 1;
         const sh = src?.h ?? img?.h ?? 1;
-        // 目标矩形：左上角 (x,y) 起，宽 w 高 h；逻辑坐标 y 向上。
-        // 四个角：左下 (x0,y0)、右下 (x1,y0)、右上 (x1,y1)、左上 (x0,y1)。
+        // 目标矩形：四个角先按逻辑坐标算，再映射到目标窗口坐标。
+        // 逻辑坐标 y 向上：左下 (x0,y0)、右下 (x1,y0)、右上 (x1,y1)、左上 (x0,y1)。
         const x0 = x;
         const x1 = x + w;
         const y0 = y;
         const y1 = y + h;
+        // 四个角映射到目标窗口坐标（与原生一致：收集时变换）。
+        const w0 = this.toWindow(x0, y0);
+        const w1 = this.toWindow(x1, y0);
+        const w2 = this.toWindow(x1, y1);
+        const w3 = this.toWindow(x0, y1);
         // 顶点（像素 UV，原点左上；y 向下，所以底部 v 更大）。
-        const p0: Vertex = { x: x0, y: y0, z, u: su, v: sv + sh, color: 0xffffffff };
-        const p1: Vertex = { x: x1, y: y0, z, u: su + sw, v: sv + sh, color: 0xffffffff };
-        const p2: Vertex = { x: x1, y: y1, z, u: su + sw, v: sv, color: 0xffffffff };
-        const p3: Vertex = { x: x0, y: y1, z, u: su, v: sv, color: 0xffffffff };
+        const p0: Vertex = { x: w0.x, y: w0.y, z, u: su, v: sv + sh, color: 0xffffffff };
+        const p1: Vertex = { x: w1.x, y: w1.y, z, u: su + sw, v: sv + sh, color: 0xffffffff };
+        const p2: Vertex = { x: w2.x, y: w2.y, z, u: su + sw, v: sv, color: 0xffffffff };
+        const p3: Vertex = { x: w3.x, y: w3.y, z, u: su, v: sv, color: 0xffffffff };
         // 展开成两个三角形（p0,p1,p2）与（p0,p2,p3）。
         const verts: Vertex[] = [p0, p1, p2, p0, p2, p3];
         // 入列。
@@ -412,16 +442,23 @@ export class Renderer {
         if (verts.length < 3) {
             return;
         }
+        // 先把逻辑坐标映射到目标窗口坐标（与原生一致：收集时变换）。
+        const mapped: Vertex[] = verts.map((v) => {
+            // 取映射后的位置。
+            const p = this.toWindow(v.x, v.y);
+            // 返回新顶点（UV 与颜色原样）。
+            return { ...v, x: p.x, y: p.y };
+        });
         // 扇形：展开成三角形列表；列表：原样。
         const expanded: Vertex[] = [];
         if (fan) {
             // (v0, vk, vk+1)
-            for (let k = 0; k + 2 < verts.length; k++) {
-                expanded.push(verts[0], verts[k + 1], verts[k + 2]);
+            for (let k = 0; k + 2 < mapped.length; k++) {
+                expanded.push(mapped[0], mapped[k + 1], mapped[k + 2]);
             }
         } else {
             // 三角形列表：直接拷贝。
-            expanded.push(...verts);
+            expanded.push(...mapped);
         }
         // 入列。
         this.items.push({

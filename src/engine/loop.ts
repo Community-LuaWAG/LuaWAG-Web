@@ -211,12 +211,18 @@ export class EngineHost {
                 if (r === null) {
                     return;
                 }
-                // 取 render 矩形与内部目标尺寸。
+                // 取屏幕矩形与内部目标尺寸。
+                // 【为什么是 getViewportRect 而不是 getRender】
+                //   原版 begin_frame 的第二个参数是 viewport().get_viewport()——
+                //   即“内容画在屏幕的哪一块”（letterbox 后的居中矩形），
+                //   不是世界的可见范围 get_render()。传错会让视口盒按逻辑尺寸算，
+                //   画面被缩到左上角（实测过）。
                 const vp = this.engine.viewport;
-                const renderRect = vp.getRender();
+                const screenRect = vp.getViewportRect();
                 const size = this.engine.renderSize();
                 // 开始帧（绑定内部目标 + 两次清屏 + 算矩阵）。
-                r.beginFrame(size.w, size.h, renderRect);
+                // 同时传入逻辑→窗口的变换：收集顶点时要先做这一步。
+                r.beginFrame(size.w, size.h, screenRect, vp.getTransform());
                 // 设逻辑时间帧。
                 setLogicFrame(fs.frameCount);
                 r.setLogicFrame(fs.frameCount);

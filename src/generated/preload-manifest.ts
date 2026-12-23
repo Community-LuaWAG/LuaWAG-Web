@@ -1,24 +1,32 @@
 // 本文件由 tools/gen-manifest.mjs 生成；不要手改。
-// 生成时间见 git 历史；内容 = content/ 下的相对路径（字典序）。
-export const CONTENT_FILES: readonly string[] = [
-    'Luminosa/Lumi/Basic/atlas.lua',
-    'Luminosa/Lumi/Basic/drag_pause.lua',
-    'Luminosa/Lumi/Basic/font.lua',
-    'Luminosa/Lumi/Basic/node.lua',
-    'Luminosa/Lumi/Basic/object.lua',
-    'Luminosa/Lumi/Basic/rng.lua',
-    'Luminosa/Lumi/Basic/shader.lua',
-    'Luminosa/Lumi/Basic/text.lua',
-    'Luminosa/WagLib/audio.lua',
-    'Luminosa/WagLib/boot.lua',
-    'Luminosa/WagLib/harden.lua',
-    'Luminosa/WagLib/hooks.lua',
-    'Luminosa/WagLib/init.lua',
-    'Luminosa/WagLib/input.lua',
-    'Luminosa/WagLib/keycode.lua',
-    'Luminosa/WagLib/load.lua',
-    'Luminosa/WagLib/resolve.lua',
-    'Luminosa/WagLib/screen_presets.lua',
-    'Luminosa/WagLib/screen_select.lua',
-    'Luminosa/WagLib/vocab.lua',
+// 生成时间见 git 历史；内容 = content/ + Projects/Smoke 的预载条目。
+export interface PreloadEntry {
+    /** MEMFS 里相对安装根的路径（例如 Luminosa/WagLib/init.lua）。 */
+    virtual: string;
+    /** 仓库里相对仓库根的路径（例如 content/Luminosa/WagLib/init.lua）。 */
+    source: string;
+}
+
+export const PRELOAD_ENTRIES: readonly PreloadEntry[] = [
+    { virtual: 'Luminosa/Lumi/Basic/atlas.lua', source: 'content/Luminosa/Lumi/Basic/atlas.lua' },
+    { virtual: 'Luminosa/Lumi/Basic/drag_pause.lua', source: 'content/Luminosa/Lumi/Basic/drag_pause.lua' },
+    { virtual: 'Luminosa/Lumi/Basic/font.lua', source: 'content/Luminosa/Lumi/Basic/font.lua' },
+    { virtual: 'Luminosa/Lumi/Basic/node.lua', source: 'content/Luminosa/Lumi/Basic/node.lua' },
+    { virtual: 'Luminosa/Lumi/Basic/object.lua', source: 'content/Luminosa/Lumi/Basic/object.lua' },
+    { virtual: 'Luminosa/Lumi/Basic/rng.lua', source: 'content/Luminosa/Lumi/Basic/rng.lua' },
+    { virtual: 'Luminosa/Lumi/Basic/shader.lua', source: 'content/Luminosa/Lumi/Basic/shader.lua' },
+    { virtual: 'Luminosa/Lumi/Basic/text.lua', source: 'content/Luminosa/Lumi/Basic/text.lua' },
+    { virtual: 'Luminosa/WagLib/audio.lua', source: 'content/Luminosa/WagLib/audio.lua' },
+    { virtual: 'Luminosa/WagLib/boot.lua', source: 'content/Luminosa/WagLib/boot.lua' },
+    { virtual: 'Luminosa/WagLib/harden.lua', source: 'content/Luminosa/WagLib/harden.lua' },
+    { virtual: 'Luminosa/WagLib/hooks.lua', source: 'content/Luminosa/WagLib/hooks.lua' },
+    { virtual: 'Luminosa/WagLib/init.lua', source: 'content/Luminosa/WagLib/init.lua' },
+    { virtual: 'Luminosa/WagLib/input.lua', source: 'content/Luminosa/WagLib/input.lua' },
+    { virtual: 'Luminosa/WagLib/keycode.lua', source: 'content/Luminosa/WagLib/keycode.lua' },
+    { virtual: 'Luminosa/WagLib/load.lua', source: 'content/Luminosa/WagLib/load.lua' },
+    { virtual: 'Luminosa/WagLib/resolve.lua', source: 'content/Luminosa/WagLib/resolve.lua' },
+    { virtual: 'Luminosa/WagLib/screen_presets.lua', source: 'content/Luminosa/WagLib/screen_presets.lua' },
+    { virtual: 'Luminosa/WagLib/screen_select.lua', source: 'content/Luminosa/WagLib/screen_select.lua' },
+    { virtual: 'Luminosa/WagLib/vocab.lua', source: 'content/Luminosa/WagLib/vocab.lua' },
+    { virtual: 'Luminosa/Project/main.lua', source: 'Projects/Smoke/main.lua' },
 ];
