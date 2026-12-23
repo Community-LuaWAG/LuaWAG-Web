@@ -173,21 +173,27 @@ end
 
 local device = {}
 
+-- 【Web 移植】D8：查询一律返回记录表。这里加一层取值适配，
+--   让 device.* 的契约仍是原生形状（布尔 / x,y / 数组）。
+local function value_of(r)
+    return type(r) == "table" and r.value == true
+end
+
 function device.down(action)
     local b = binding_of(action)
     for i = 1, #b.keys do
-        if wag.input.down(b.keys[i]) then
+        if value_of(wag.input.down(b.keys[i])) then
             return true
         end
     end
     for i = 1, #b.mouse do
-        if wag.input.mouse_down(b.mouse[i]) then
+        if value_of(wag.input.mouse_down(b.mouse[i])) then
             return true
         end
     end
     for i = 1, #b.gamepad do
         local g = b.gamepad[i]
-        if wag.input.gamepad_down(g.device, g.button) then
+        if value_of(wag.input.gamepad_down(g.device, g.button)) then
             return true
         end
     end
@@ -197,18 +203,18 @@ end
 function device.press(action)
     local b = binding_of(action)
     for i = 1, #b.keys do
-        if wag.input.press(b.keys[i]) then
+        if value_of(wag.input.press(b.keys[i])) then
             return true
         end
     end
     for i = 1, #b.mouse do
-        if wag.input.mouse_press(b.mouse[i]) then
+        if value_of(wag.input.mouse_press(b.mouse[i])) then
             return true
         end
     end
     for i = 1, #b.gamepad do
         local g = b.gamepad[i]
-        if wag.input.gamepad_press(g.device, g.button) then
+        if value_of(wag.input.gamepad_press(g.device, g.button)) then
             return true
         end
     end
@@ -218,18 +224,18 @@ end
 function device.release(action)
     local b = binding_of(action)
     for i = 1, #b.keys do
-        if wag.input.release(b.keys[i]) then
+        if value_of(wag.input.release(b.keys[i])) then
             return true
         end
     end
     for i = 1, #b.mouse do
-        if wag.input.mouse_release(b.mouse[i]) then
+        if value_of(wag.input.mouse_release(b.mouse[i])) then
             return true
         end
     end
     for i = 1, #b.gamepad do
         local g = b.gamepad[i]
-        if wag.input.gamepad_release(g.device, g.button) then
+        if value_of(wag.input.gamepad_release(g.device, g.button)) then
             return true
         end
     end
@@ -237,36 +243,44 @@ function device.release(action)
 end
 
 function device.mouse_pos()
-    return wag.input.mouse_pos()
+    -- 【Web 移植】D8：返回 { x, y }；拆成两个返回值保持原生契约。
+    local r = wag.input.mouse_pos()
+    return r.x, r.y
 end
 
 function device.wheel()
-    return wag.input.wheel()
+    -- 【Web 移植】D8：返回 { dx, dy }；拆成两个返回值保持原生契约。
+    local r = wag.input.wheel()
+    return r.dx, r.dy
 end
 
 -- gamepad 原始查询（动作映射之外的底层入口）
 function device.gamepad_devices()
-    return wag.input.gamepad_devices()
+    -- 【Web 移植】D8：返回 { devices = {...} }。
+    local r = wag.input.gamepad_devices()
+    return r.devices or {}
 end
 
 function device.gamepad_connected(device_id)
-    return wag.input.gamepad_connected(device_id)
+    return value_of(wag.input.gamepad_connected(device_id))
 end
 
 function device.gamepad_down(device_id, button)
-    return wag.input.gamepad_down(device_id, button)
+    return value_of(wag.input.gamepad_down(device_id, button))
 end
 
 function device.gamepad_press(device_id, button)
-    return wag.input.gamepad_press(device_id, button)
+    return value_of(wag.input.gamepad_press(device_id, button))
 end
 
 function device.gamepad_release(device_id, button)
-    return wag.input.gamepad_release(device_id, button)
+    return value_of(wag.input.gamepad_release(device_id, button))
 end
 
 function device.gamepad_axis(device_id, axis)
-    return wag.input.gamepad_axis(device_id, axis)
+    -- 【Web 移植】D8：返回 { value }。
+    local r = wag.input.gamepad_axis(device_id, axis)
+    return r.value or 0
 end
 
 source = device
