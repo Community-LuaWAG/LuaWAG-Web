@@ -52,16 +52,31 @@ describe('boot', () => {
         }
     });
 
-    it('loads Lumi.Basic.object now that container bindings exist', async () => {
+    it('loads all Lumi.Basic modules after container/collide/rng bindings', async () => {
         // 启动。
         const result = await boot(WASM_URI, fsProvider);
         try {
-            // container 原语已接：object 模块应能装载（日志里不再有它的装载失败）。
-            const logs = result.engine.log.toText();
-            expect(logs).not.toContain('模块装载失败：Lumi.Basic.object');
+            // 所有 Lumi.Basic 模块都应能 require（已随层装载，这里走缓存）。
+            const mods = [
+                'Lumi.Basic.atlas',
+                'Lumi.Basic.drag_pause',
+                'Lumi.Basic.font',
+                'Lumi.Basic.node',
+                'Lumi.Basic.object',
+                'Lumi.Basic.rng',
+                'Lumi.Basic.shader',
+                'Lumi.Basic.text',
+            ];
+            // 逐个检查。
+            for (const m of mods) {
+                const r = result.lua.lua.doStringSync(
+                    `local ok, err = pcall(require, ${JSON.stringify(m)}); if not ok then return tostring(err) end; return "ok"`,
+                );
+                expect(r).toBe('ok');
+            }
             // 引导脚本仍跑完（帧循环标志已置）。
             expect(result.engine.state.frameLoopWasRequested()).toBe(true);
-            // object 模块可用：lumi.object 应已被装载。
+            // container 原语已接。
             expect(result.lua.lua.doStringSync('return type(wag.container)')).toBe('table');
         } finally {
             // 关闭状态。
