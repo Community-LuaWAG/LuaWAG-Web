@@ -779,6 +779,11 @@ export class ContainerPoolSet {
                 if (a.handle === b.handle) {
                     continue;
                 }
+                // 组对相同时，无序对只报告一次（原生网格候选对是 i<j）。
+                // 组对不同时，(groupA, groupB) 的顺序就是声明顺序，不去重。
+                if (groupA === groupB && a.handle > b.handle) {
+                    continue;
+                }
                 // B 的 AABB。
                 const aabbB = hitWorldAabb(b.hit, b.x, b.y, b.rot);
                 // AABB 不相交则跳过（宽相）。
