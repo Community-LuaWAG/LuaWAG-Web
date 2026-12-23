@@ -239,6 +239,8 @@ function readContainerFields(ctx: ApiContext, tableIdx: number, c: Container, is
         c.classId = tableFieldInt(lc, tableIdx, 'class', c.classId, 0, 65535, where);
         // 图片句柄：0..0xFFFFFFFF（img 是 u32）。
         c.img = tableFieldInt(lc, tableIdx, 'img', c.img, 0, 0xffffffff, where);
+        // 层（整数，默认 0）：原生 spawn 会读它。
+        c.layer = tableFieldInt(lc, tableIdx, 'layer', c.layer, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, where);
         // 是否参与碰撞。
         const collides = tableFieldBoolean(lc, tableIdx, 'collides');
         c.collides = collides === true ? 1 : 0;
@@ -738,11 +740,41 @@ export function installContainerApi(ctx: ApiContext): void {
             const nc: Container = { ...oldC };
             // 读可变字段（不可变字段不读）。
             readContainerFields(ctx, 2, nc, false, 'replace');
+            // 换图：img 在 replace 里可改（原生 read_container_img）。
+            const newImg = tableFieldInt(lc, 2, 'img', nc.img, 0, 0xffffffff, 'replace');
+            nc.img = newImg;
+            // 换图后 frame 越界 ⇒ 回落 0（与原生一致；无帧表信息时保持）。
             // 找旧容器所在池。
             const oldPool = set.pool(handlePool(oldH));
             // 池必须存在。
             if (oldPool === undefined) {
                 return luaFail(lc, '[L3] replace 的 old_handle: 池不存在');
+            }
+            // 读新 hit（可选）。
+            lc.api.lua_getfield(lc.L, 2, 'hit');
+            // 是否给了 hit。
+            let newHit: HitEntry | null = null;
+            if (lc.api.lua_type(lc.L, -1) === 5) {
+                // 表：解析 hit。
+                newHit = parseHit(ctx, lc.api.lua_gettop(lc.L), 'replace 的 hit');
+            } else if (lc.api.lua_type(lc.L, -1) !== 0 && lc.api.lua_type(lc.L, -1) !== -1) {
+                // 既不是 nil 也不是表：报错。
+                lc.api.lua_settop(lc.L, lc.api.lua_gettop(lc.L) - 1);
+                return luaFail(lc, '[L3] replace 的 hit 必须是表或 nil');
+            }
+            // 弹掉 hit 字段。
+            lc.api.lua_settop(lc.L, lc.api.lua_gettop(lc.L) - 1);
+            // collides=false 但给了 hit：L2（记录、不改）。
+            if (nc.collides === 0 && newHit !== null) {
+                ctx.engine.log.warn('script', 'replace：collides=false 的容器不能给 hit', ctx.now());
+                return 0;
+            }
+            // 取旧判定（若旧容器 collides 且有侧表条目）。
+            const oldIdx = handleIndex(oldH);
+            const oldHit = oldPool.sideTable().find(oldIdx);
+            // collides=true 但没有旧判定也没有新 hit：内部不变量被破坏。
+            if (nc.collides !== 0 && newHit === null && oldHit === undefined) {
+                return luaFail(lc, '[L3] replace：collides=true 但旧容器没有判定条目');
             }
             // 先建：尝试分配（满池 ⇒ L3，旧容器不丢）。
             const r = oldPool.tryAllocate();
@@ -751,17 +783,16 @@ export function installContainerApi(ctx: ApiContext): void {
             }
             // 写入新容器。
             Object.assign(r.container, nc);
-            // 拷贝旧容器的判定条目（若旧容器 collides 且有侧表条目）。
-            const oldIdx = handleIndex(oldH);
-            const oldHit = oldPool.sideTable().find(oldIdx);
-            if (oldHit !== undefined) {
-                // 新容器沿用旧判定（clone 一份）。
-                oldPool.sideTable().add(handleIndex(r.handle), { ...oldHit });
+            // 碰撞条目：新条目先加，旧条目随旧容器移除（与原生一致）。
+            if (nc.collides !== 0) {
+                // 用新 hit；没给就沿用旧判定。
+                const useHit = newHit ?? oldHit!;
+                oldPool.sideTable().add(handleIndex(r.handle), { ...useHit });
             }
-            // 再毁旧：移掉侧表条目并标记 dead。
             if (oldHit !== undefined) {
                 oldPool.sideTable().remove(oldIdx);
             }
+            // 后毁：旧句柄立即失效。
             set.kill(oldH);
             // 按 D8 返回记录表。
             pushTable(lc, { handle: r.handle });
