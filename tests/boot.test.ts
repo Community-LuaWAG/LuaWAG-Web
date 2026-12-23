@@ -52,15 +52,17 @@ describe('boot', () => {
         }
     });
 
-    it('reports a missing primitive as L2 without aborting boot', async () => {
+    it('loads Lumi.Basic.object now that container bindings exist', async () => {
         // 启动。
         const result = await boot(WASM_URI, fsProvider);
         try {
-            // 缺失的原语（wag.container 还没接）产生 L2 日志。
+            // container 原语已接：object 模块应能装载（日志里不再有它的装载失败）。
             const logs = result.engine.log.toText();
-            expect(logs).toContain('模块装载失败');
-            // 但引导脚本仍跑完（帧循环标志已置）。
+            expect(logs).not.toContain('模块装载失败：Lumi.Basic.object');
+            // 引导脚本仍跑完（帧循环标志已置）。
             expect(result.engine.state.frameLoopWasRequested()).toBe(true);
+            // object 模块可用：lumi.object 应已被装载。
+            expect(result.lua.lua.doStringSync('return type(wag.container)')).toBe('table');
         } finally {
             // 关闭状态。
             result.lua.close();
