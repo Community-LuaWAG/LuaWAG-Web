@@ -120,12 +120,14 @@ function M.load(opt)
         error("atlas.load: 需要 name（图片逻辑名）", 2)
     end
 
-    local image = wag.image.lookup(name)
+    -- 【Web 移植】D8：lookup 返回 { handle = handle|nil }。
+    local image = wag.image.lookup(name).handle
     if image == nil then
         if type(opt.path) ~= "string" then
             error("atlas.load: 图片 '" .. name .. "' 还没加载，且没给 path", 2)
         end
-        image = wag.image.load_from_file(name, opt.path)
+        -- 【Web 移植】D8：load_from_file 返回 { handle }。
+        image = wag.image.load_from_file(name, opt.path).handle
     end
 
     opt.image = image
@@ -177,12 +179,14 @@ function M.load_data(opt)
     if type(name) ~= "string" then
         error("atlas.load_data: 需要 name", 2)
     end
-    local image = wag.image.lookup(name)
+    -- 【Web 移植】D8：lookup 返回 { handle = handle|nil }。
+    local image = wag.image.lookup(name).handle
     if image == nil then
         if type(opt.path) ~= "string" then
             error("atlas.load_data: 图片 '" .. name .. "' 还没加载，且没给 path", 2)
         end
-        image = wag.image.load_from_file(name, opt.path)
+        -- 【Web 移植】D8：load_from_file 返回 { handle }。
+        image = wag.image.load_from_file(name, opt.path).handle
     end
     return M.from_data(image, require(opt.data))
 end

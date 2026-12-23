@@ -101,6 +101,8 @@ function M.load(name, path, pixel_size)
         wag.log.warn("[font] 载入失败", tostring(handle))
         return false
     end
+    -- 【Web 移植】D8：load_ttf 返回 { handle }。
+    handle = handle.handle
     local m = wag.font.metrics(handle)
     font_cache[name] = {
         handle = handle,
@@ -326,7 +328,7 @@ function M.has_glyph(name, codepoint)
     if f == nil then
         return false
     end
-    return wag.font.has_glyph(f.handle, codepoint)
+    return wag.font.has_glyph(f.handle, codepoint).value
 end
 
 return M

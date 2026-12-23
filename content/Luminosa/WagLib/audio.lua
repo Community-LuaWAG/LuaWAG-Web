@@ -86,8 +86,9 @@ local function handle_of(name)
     for _, path in ipairs(candidates) do
         local ok, result = pcall(wag.audio.load, name, path)
         if ok then
-            handles[name] = result
-            return result
+            -- 【Web 移植】D8：load 返回 { handle }。
+            handles[name] = result.handle
+            return result.handle
         end
         last_error = result
     end
