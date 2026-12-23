@@ -50,7 +50,8 @@ wag.container.set_dispatcher(dispatch)
 local function pool_for(class)
     local p = pools[class]
     if p == nil then
-        p = wag.container.new_pool("class:" .. tostring(class))
+        -- 【Web 移植】D8：new_pool 返回 { pool = id }。
+        p = wag.container.new_pool("class:" .. tostring(class)).pool
         pools[class] = p
         lists[class] = {}
         flats[class] = {}
@@ -99,7 +100,8 @@ function M.new(class, params)
         p.hit = b.hit
     end
 
-    local h = wag.container.spawn(pool_for(class), p)
+    -- 【Web 移植】D8：spawn 返回 { handle = h }。
+    local h = wag.container.spawn(pool_for(class), p).handle
     b.handle = h
     objs[h] = b
 
@@ -115,7 +117,7 @@ function M.replace(b, params)
     local p = params or {}
     local h = b.handle
     local t = M.classes[b.class]
-    local new_h = wag.container.replace(h, p)
+    local new_h = wag.container.replace(h, p).handle
 
     -- ④ 浅拷贝旧表，再覆盖参数
     local nb = {}
