@@ -21,8 +21,8 @@
 //    规则（容量、句柄、帧末回收）照抄，性能特征不作承诺。
 // =============================================================================
 
+import type { Container } from './container';
 import {
-    Container,
     INVALID_HANDLE,
     MAX_POOLS,
     POOL_CAPACITY,
@@ -33,7 +33,8 @@ import {
     makeHandle,
     nextGen,
 } from './container';
-import { HitEntry, hitOverlap, hitWorldAabb } from './hit';
+import type { HitEntry } from './hit';
+import { hitOverlap, hitWorldAabb } from './hit';
 import { failBoundary, failInternal } from '../error/error';
 
 // -----------------------------------------------------------------------------

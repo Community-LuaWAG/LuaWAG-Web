@@ -20,7 +20,8 @@
 //    · 阶段 2 的节拍等待在帧外（rAF 回调里判断到期），本文件只做记账
 // =============================================================================
 
-import { Rect, rectIsValid } from '../space/rect';
+import type { Rect } from '../space/rect';
+import { rectIsValid } from '../space/rect';
 import { EngineStateMachine, FrameMode } from './state';
 
 // -----------------------------------------------------------------------------

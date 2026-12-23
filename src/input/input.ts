@@ -26,13 +26,11 @@ import {
     GAMEPAD_BUTTON_COUNT,
     GAMEPAD_SLOT_COUNT,
     INPUT_FLAG_RESYNC,
-    InputEvent,
     InputEventType,
     MOUSE_BUTTON_COUNT,
     SCANCODE_COUNT,
 } from '../platform/input-event';
 import type { InputEvent } from '../platform/input-event';
-import { InputEventType } from '../platform/input-event';
 import type { Rect, Transform } from '../space/rect';
 import { unapplyX, unapplyY } from '../space/rect';
 
