@@ -15,7 +15,8 @@
 
 import { describe, expect, it } from 'vitest';
 import { EngineStateMachine, FrameMode, PauseSource } from '../src/engine/state';
-import { FrameHooks, FramePipeline } from '../src/engine/frame';
+import type { FrameHooks } from '../src/engine/frame';
+import { FramePipeline } from '../src/engine/frame';
 import { makeRect } from '../src/space/rect';
 
 /// 状态机。
