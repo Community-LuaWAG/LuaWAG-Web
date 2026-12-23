@@ -41,7 +41,8 @@ M.layer = {
 --- @return integer 有效句柄；失败即 L3（槽满/读不到/编译失败）。
 ---   0 只会出现在"未接 SDL"的构建里，正常构建不会用 0 表示失败。
 function M.load(name, path)
-    return wag.draw.load_shader(name, path)
+    -- 【Web 移植】D8：load_shader 返回 { handle }。
+    return wag.draw.load_shader(name, path).handle
 end
 
 --- 卸载（帧末生效：本帧已收集的绘制项仍能画完）。

@@ -156,6 +156,8 @@ function M.play_music(name, opts)
         loop_end = M.music_state.loop_end,
         start_frame = opts.start_frame,
     })
+    -- 【Web 移植】D8：play 返回 { voice = id|nil }。
+    id = id and id.voice or nil
     M.music_voice = id
     M.music_handle = h
     M.music_name = name
@@ -187,13 +189,15 @@ end
 
 --- 音乐是否正在播（**暂停不算**）。
 function M.music_active()
-    return M.music_voice ~= nil and wag.audio.is_active(M.music_voice)
-        and not wag.audio.is_paused(M.music_voice)
+    -- 【Web 移植】D8：查询返回 { value }。
+    return M.music_voice ~= nil and wag.audio.is_active(M.music_voice).value
+        and not wag.audio.is_paused(M.music_voice).value
 end
 
 --- 音乐是否暂停。
 function M.music_paused()
-    return M.music_voice ~= nil and wag.audio.is_paused(M.music_voice)
+    -- 【Web 移植】D8：查询返回 { value }。
+    return M.music_voice ~= nil and wag.audio.is_paused(M.music_voice).value
 end
 
 --- 跳到某个时刻继续播（单位：**秒**）。
@@ -232,7 +236,7 @@ end
 function M.play_se(name, opts)
     opts = opts or {}
     local h = handle_of(name)
-    return wag.audio.play(h, {
+    local r = wag.audio.play(h, {
         volume = opts.volume or 1.0,
         pan = opts.pan or 0.0,
         loop = opts.loop or false,
@@ -240,6 +244,8 @@ function M.play_se(name, opts)
         loop_start = opts.loop_start,
         loop_end = opts.loop_end,
     })
+    -- 【Web 移植】D8：play 返回 { voice = id|nil }。
+    return r and r.voice or nil
 end
 
 -- -----------------------------------------------------------------------------
@@ -249,9 +255,10 @@ end
 M.set_master_volume = wag.audio.set_master_volume
 M.set_music_volume = wag.audio.set_music_volume
 M.set_se_volume = wag.audio.set_se_volume
-M.get_master_volume = wag.audio.get_master_volume
-M.get_music_volume = wag.audio.get_music_volume
-M.get_se_volume = wag.audio.get_se_volume
+-- 【Web 移植】D8：音量查询返回 { value }；这里拆出数值，保持库层原生契约。
+M.get_master_volume = function() return wag.audio.get_master_volume().value end
+M.get_music_volume = function() return wag.audio.get_music_volume().value end
+M.get_se_volume = function() return wag.audio.get_se_volume().value end
 
 M.stop_all = wag.audio.stop_all
 
@@ -259,7 +266,9 @@ M.stop_all = wag.audio.stop_all
 --   只在本模块加载时执行一次；没有 BGM ⇒ 保持 nil。
 --   不恢复播放、不重建 voice、不知道旧曲名/旧参数（v1 限制）。
 do
-    local voice, handle = wag.audio.current_music()
+    -- 【Web 移植】D8：current_music 返回 { voice = , handle = }。
+    local r = wag.audio.current_music()
+    local voice, handle = r.voice, r.handle
     if voice ~= nil then
         M.music_voice = voice
         M.music_handle = handle
