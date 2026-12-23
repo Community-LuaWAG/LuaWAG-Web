@@ -287,3 +287,94 @@ export function tableFieldString(ctx: LuaCtx, idx: number, field: string): strin
     // 返回。
     return v;
 }
+
+/// 读第 idx 个参数（表）的字段（布尔）。
+///
+/// 【缺失与 false 的区分】返回 undefined 表示字段缺失或不是布尔；
+///   false 是明确的 false。
+export function tableFieldBoolean(ctx: LuaCtx, idx: number, field: string): boolean | undefined {
+    // 取字段。
+    ctx.api.lua_getfield(ctx.L, idx, field);
+    // 只有布尔类型才读。
+    const v = ctx.api.lua_type(ctx.L, -1) === 1 ? ctx.api.lua_toboolean(ctx.L, -1) !== 0 : undefined;
+    // 弹掉字段值。
+    ctx.api.lua_settop(ctx.L, ctx.api.lua_gettop(ctx.L) - 1);
+    // 返回。
+    return v;
+}
+
+/// 读第 idx 个参数（表）的字段（整数），并校验范围。
+///
+/// 【为什么单独一个函数】容器的字段都有范围约束（blend 0..7 等），
+///   越界必须报错而不是静默取模。
+export function tableFieldInt(
+    ctx: LuaCtx,
+    idx: number,
+    field: string,
+    fallback: number,
+    lo: number,
+    hi: number,
+    where: string,
+): number {
+    // 取字段。
+    ctx.api.lua_getfield(ctx.L, idx, field);
+    // 缺失（nil）⇒ 用默认值。
+    if (ctx.api.lua_type(ctx.L, -1) === 0 || ctx.api.lua_type(ctx.L, -1) === -1) {
+        // 弹掉 nil。
+        ctx.api.lua_settop(ctx.L, ctx.api.lua_gettop(ctx.L) - 1);
+        // 返回默认值。
+        return fallback;
+    }
+    // 非数字：报错。
+    if (ctx.api.lua_type(ctx.L, -1) !== 3) {
+        // 弹掉字段。
+        ctx.api.lua_settop(ctx.L, ctx.api.lua_gettop(ctx.L) - 1);
+        // 抛 L3。
+        luaFail(ctx, `[L3] ${where}: ${field} 需要数字`);
+        // 不会到达。
+        return fallback;
+    }
+    // 读数字。
+    const n = ctx.api.lua_tonumber(ctx.L, -1);
+    // 弹掉字段。
+    ctx.api.lua_settop(ctx.L, ctx.api.lua_gettop(ctx.L) - 1);
+    // 必须是整数且在范围内。
+    if (!Number.isInteger(n) || n < lo || n > hi) {
+        // 抛 L3。
+        luaFail(ctx, `[L3] ${where}: ${field} 需要在 ${lo}..${hi} 的整数，got ${n}`);
+    }
+    // 返回。
+    return n;
+}
+
+/// 读第 idx 个参数（表）的字段（数字，可浮点）。
+export function tableFieldNum(ctx: LuaCtx, idx: number, field: string, fallback: number, where: string): number {
+    // 取字段。
+    ctx.api.lua_getfield(ctx.L, idx, field);
+    // 缺失 ⇒ 用默认值。
+    if (ctx.api.lua_type(ctx.L, -1) === 0 || ctx.api.lua_type(ctx.L, -1) === -1) {
+        // 弹掉 nil。
+        ctx.api.lua_settop(ctx.L, ctx.api.lua_gettop(ctx.L) - 1);
+        // 返回默认值。
+        return fallback;
+    }
+    // 非数字：报错。
+    if (ctx.api.lua_type(ctx.L, -1) !== 3) {
+        // 弹掉字段。
+        ctx.api.lua_settop(ctx.L, ctx.api.lua_gettop(ctx.L) - 1);
+        // 抛 L3。
+        luaFail(ctx, `[L3] ${where}: ${field} 需要数字`);
+        // 不会到达。
+        return fallback;
+    }
+    // 读数字并弹掉字段。
+    const n = ctx.api.lua_tonumber(ctx.L, -1);
+    ctx.api.lua_settop(ctx.L, ctx.api.lua_gettop(ctx.L) - 1);
+    // 必须是有限数（NaN / 无穷不是合法坐标）。
+    if (!Number.isFinite(n)) {
+        // 抛 L3。
+        luaFail(ctx, `[L3] ${where}: ${field} 需要有限数`);
+    }
+    // 返回。
+    return n;
+}
