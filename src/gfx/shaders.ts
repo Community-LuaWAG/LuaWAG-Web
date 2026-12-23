@@ -27,10 +27,10 @@
 /// 【u_pixel_to_ndc】列主序 3×3：把像素坐标映到 NDC。
 /// 【u_tex_inv_size】1/纹理尺寸：把像素 UV 归一化。
 export const MAIN_VERTEX_SHADER = `#version 300 es
-in vec2 a_pos;
-in vec2 a_uv;
-in vec4 a_color;
-in float a_z;
+layout(location = 0) in vec2 a_pos;
+layout(location = 1) in vec2 a_uv;
+layout(location = 2) in vec4 a_color;
+layout(location = 3) in float a_z;
 uniform mat3 u_pixel_to_ndc;
 uniform vec2 u_tex_inv_size;
 out vec2 v_uv;
@@ -137,10 +137,10 @@ void main() {
 ///
 /// 【为什么顶点由引擎固定】脚本只写片元；顶点 ABI 固定，才能与批处理对接。
 export const CUSTOM_VERTEX_SHADER = `#version 300 es
-in vec2 a_pos;
-in vec2 a_uv;
-in vec4 a_color;
-in float a_z;
+layout(location = 0) in vec2 a_pos;
+layout(location = 1) in vec2 a_uv;
+layout(location = 2) in vec4 a_color;
+layout(location = 3) in float a_z;
 uniform mat3 u_pixel_to_ndc;
 uniform vec2 u_tex_inv_size;
 out vec2 v_uv;

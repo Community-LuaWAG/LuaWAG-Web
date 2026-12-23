@@ -22,6 +22,8 @@ import { pushTable, openWag, pop } from '../lua/bind';
 import type { LuaCtx, FieldTable } from '../lua/bind';
 import type { Renderer } from '../gfx/renderer';
 import { setLogicFrame } from '../api/time';
+import type { InputEvent } from '../platform/input-event';
+import { makeRect } from '../space/rect';
 
 /// 钩子调用器：按名取 wag.hook[name] 并 pcall（1 参 0 返回）。
 export class HookCaller {
@@ -126,6 +128,15 @@ export class EngineHost {
         this.pipeline = new FramePipeline(hooks, engine.state);
     }
 
+    /// 窗口事件提供者（浏览器里由 DOM 输入注入；Node 测试为 null）。
+    private windowEventsProvider: (() => { closeRequested: boolean; focusGained: boolean; focusLost: boolean }) | null = null;
+
+    /// 注入窗口事件提供者。
+    setWindowEventsProvider(fn: (() => { closeRequested: boolean; focusGained: boolean; focusLost: boolean }) | null): void {
+        // 保存回调。
+        this.windowEventsProvider = fn;
+    }
+
     /// 组装帧管线依赖。
     private makeFrameHooks(): FrameHooks {
         // 取引擎。
@@ -146,6 +157,10 @@ export class EngineHost {
             rateControl: () => 0,
             // 阶段 3：事件消费（最小骨架先没有关闭/焦点事件）。
             consumeEvents: () => {
+                // 有提供者就用它（浏览器里是 DOM 输入）；否则无事件。
+                if (this.windowEventsProvider !== null) {
+                    return this.windowEventsProvider();
+                }
                 return { closeRequested: false, focusGained: false, focusLost: false };
             },
             // 阶段 3：焦点钩子（先不调；后续接）。
@@ -156,9 +171,16 @@ export class EngineHost {
             onFocusLose: () => {
                 this.hooks.call('on_focus_lose', null);
             },
-            // 阶段 4：输入采样（最小骨架先不接 DOM；后续接）。
-            sampleInput: () => {
-                return [];
+            // 阶段 4：输入采样（冻结本帧快照）。
+            sampleInput: (fs) => {
+                // 取本帧变换与呈现盒。
+                const t = this.engine.viewport.getTransform();
+                const box = fs.presentBox;
+                // 目标尺寸 = 输出尺寸（鼠标坐标的中间域）。
+                // 说明：input.sample 的 target 是“输出域”，再逆变换到逻辑。
+                this.engine.input.sample(t, box, fs.outputSize.w, fs.outputSize.h);
+                // 返回本帧事件批次（转成 info 表能接受的结构）。
+                return this.engine.input.frameEventList().map((e) => this.eventToInfo(e) as InputEventLike);
             },
             // 阶段 4：事件钩子（有事件才调）。
             onEvent: (events) => {
@@ -250,6 +272,60 @@ export class EngineHost {
                 // 更新尺寸（输出尺寸由平台层维护）。
             },
         };
+    }
+
+    /// 把引擎输入事件转成 info 表里的字段形状（D36）。
+    private eventToInfo(e: InputEvent): Record<string, unknown> {
+        // 基础字段：kind。
+        const out: Record<string, unknown> = { kind: e.type };
+        // 按种类补字段（与原生 push_one_input_event 一致）。
+        switch (e.type) {
+            case 'key_down':
+            case 'key_up':
+                // 键盘：scancode + repeat。
+                out.scancode = e.scancode;
+                out.repeat = (e.flags & 0x01) !== 0;
+                break;
+            case 'mouse_down':
+            case 'mouse_up':
+                // 鼠标按钮：button + x/y。
+                out.button = e.button;
+                out.x = e.x;
+                out.y = e.y;
+                break;
+            case 'mouse_move':
+                // 鼠标移动：x/y。
+                out.x = e.x;
+                out.y = e.y;
+                break;
+            case 'wheel':
+                // 滚轮：dx/dy。
+                out.dx = e.wheelX;
+                out.dy = e.wheelY;
+                break;
+            case 'gamepad_added':
+            case 'gamepad_removed':
+                // 手柄连接：device。
+                out.device = e.device;
+                break;
+            case 'gamepad_button_down':
+            case 'gamepad_button_up':
+                // 手柄按钮：device + button。
+                out.device = e.device;
+                out.button = e.button;
+                break;
+            case 'gamepad_axis':
+                // 手柄轴：device + axis + value。
+                out.device = e.device;
+                out.axis = e.axis;
+                out.value = e.value;
+                break;
+            default:
+                // 其余（含内部事件）：只有 kind。
+                break;
+        }
+        // 返回。
+        return out;
     }
 
     /// 构造帧信息表（info）。
