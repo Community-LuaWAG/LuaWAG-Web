@@ -72,13 +72,15 @@ function M.new(slot)
         fail3("lumi.rng.new 的 slot", tostring(slot), "main / pause / ext（或 0 / 1 / 2）")
     end
     -- 越界由引擎侧报 L3（消息里带 0/1/2 的说明）。
-    local handle = wag.rng.new_stream(idx)
+    -- 【Web 移植】D8：返回 { handle }。
+    local handle = wag.rng.new_stream(idx).handle
     return setmetatable({ h = handle, slot = idx }, Stream)
 end
 
 --- **消耗 1 次**。整数 [lo, hi]，**含两端**。
 function Stream:Int(lo, hi)
-    return wag.rng.int(self.h, lo, hi)
+    -- 【Web 移植】D8：返回 { value }。
+    return wag.rng.int(self.h, lo, hi).value
 end
 
 --- **消耗 1 次**。[0, 1)，53 位精度；**不会返回 1.0**。
@@ -88,7 +90,8 @@ function Stream:Float(...)
         fail3("lumi.rng:Float 的参数", "传入了参数",
               "Float() 不收参数；要区间请用 Range(a, b)")
     end
-    return wag.rng.float(self.h)
+    -- 【Web 移植】D8：返回 { value }。
+    return wag.rng.float(self.h).value
 end
 
 --- **消耗 1 次**。等概率返回 +1 / -1。
@@ -97,7 +100,8 @@ function Stream:Sign(...)
     if select("#", ...) > 0 then
         fail3("lumi.rng:Sign 的参数", "传入了参数", "Sign() 不收参数（等概率 ±1）")
     end
-    local v = wag.rng.int(self.h, 0, 1)
+    -- 【Web 移植】D8：返回 { value }。
+    local v = wag.rng.int(self.h, 0, 1).value
     return (v == 1) and 1 or -1
 end
 
@@ -108,7 +112,8 @@ function Stream:Bool(...)
         fail3("lumi.rng:Bool 的参数", "传入了参数",
               "Bool() 不收参数（50%）；要按概率请用 Chance(p)")
     end
-    return wag.rng.float(self.h) < 0.5
+    -- 【Web 移植】D8：返回 { value }。
+    return wag.rng.float(self.h).value < 0.5
 end
 
 --- **消耗 1 次**。以概率 `p`（∈ [0,1]）返回 true。
@@ -120,7 +125,8 @@ function Stream:Chance(p)
         fail3("lumi.rng:Chance 的 p", string.format("%g", p),
               "0~1 之间（是不是把 30% 写成了 30？）")
     end
-    return wag.rng.float(self.h) < p
+    -- 【Web 移植】D8：返回 { value }。
+    return wag.rng.float(self.h).value < p
 end
 
 --- **消耗 1 次**。从数组里等概率取一个。
@@ -133,7 +139,8 @@ function Stream:Pick(t)
     if n < 1 then
         fail3("lumi.rng:Pick 的 t", "空表", "一个非空数组")
     end
-    return t[wag.rng.int(self.h, 1, n)]
+    -- 【Web 移植】D8：返回 { value }。
+    return t[wag.rng.int(self.h, 1, n).value]
 end
 
 --- **消耗 n-1 次**（n = 元素个数）。原地等概率打乱，返回同一个表。
@@ -146,7 +153,8 @@ function Stream:Shuffle(t)
         fail3("lumi.rng:Shuffle 的 t", type(t), "一个数组")
     end
     for i = #t, 2, -1 do
-        local j = wag.rng.int(self.h, 1, i)
+        -- 【Web 移植】D8：返回 { value }。
+        local j = wag.rng.int(self.h, 1, i).value
         t[i], t[j] = t[j], t[i]
     end
     return t
@@ -158,7 +166,8 @@ function Stream:Angle(...)
     if select("#", ...) > 0 then
         fail3("lumi.rng:Angle 的参数", "传入了参数", "Angle() 不收参数（返回 [0,360) 度）")
     end
-    return wag.rng.float(self.h) * 360.0
+    -- 【Web 移植】D8：返回 { value }。
+    return wag.rng.float(self.h).value * 360.0
 end
 
 --- **消耗 1 次**。浮点区间 `[a, b)`。
@@ -171,22 +180,28 @@ function Stream:Range(a, b)
     if a > b then
         fail3("lumi.rng:Range 的区间", string.format("a=%g b=%g", a, b), "a <= b")
     end
-    return a + wag.rng.float(self.h) * (b - a)
+    -- 【Web 移植】D8：返回 { value }。
+    return a + wag.rng.float(self.h).value * (b - a)
 end
 
 --- 状态快照（存档用）。不消耗。
 function Stream:State()
-    return wag.rng.state(self.h)
+    -- 【Web 移植】D8：返回 { lo, hi }；拆成两个返回值保持原生契约。
+    local r = wag.rng.state(self.h)
+    return r.lo, r.hi
 end
 
 --- 恢复状态（读档用）。不消耗。
 function Stream:SetState(lo, hi)
+    -- 【Web 移植】D10：命令，无返回值。
     return wag.rng.set_state(self.h, lo, hi)
 end
 
 --- 主种子（lo, hi）。不消耗；同一进程内永远一样。
 function M.master_seed()
-    return wag.rng.master_seed()
+    -- 【Web 移植】D8：返回 { lo, hi }；拆成两个返回值保持原生契约。
+    local r = wag.rng.master_seed()
+    return r.lo, r.hi
 end
 
 --- 把三条流一次造出来：`local r = lumi.rng.all()` ⇒ r.main / r.pause / r.ext
