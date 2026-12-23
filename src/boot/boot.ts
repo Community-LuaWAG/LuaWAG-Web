@@ -1,0 +1,118 @@
+// =============================================================================
+//  src/boot/boot.ts
+//
+//  启动编排：创建 Lua 状态 → 挂载 content 到 MEMFS → 装 wag.* →
+//  设置 install_root 与 package.path → 运行引导脚本。
+//
+//  【为什么启动是异步的（D12）】
+//    Lua.create 本身是异步的（wasm 加载）；进入帧循环之后，引擎到 Lua 的
+//    调用全部同步。
+//
+//  【模型 A（D16）】
+//    启动时把**文件字节**预载进 MEMFS，不预解码；脚本调用 load 时再解码。
+//    本文件只负责把字节挂进去。
+//
+//  【为什么内容挂到 /game】
+//    虚拟根 /game 是 wag.install_root 的返回值；content/Luminosa/... 映射为
+//    /game/Luminosa/...，与原生目录结构一致。
+// =============================================================================
+
+import { LuaState } from '../lua/state';
+import { Engine } from '../engine/engine';
+import type { ApiContext } from '../api/context';
+import { makeApiContext } from '../api/context';
+import { CONTENT_FILES } from '../generated/preload-manifest';
+import { installLogApi } from '../api/log';
+import { installEngineApi } from '../api/engine';
+import { installTimeApi } from '../api/time';
+import { installSpaceApi } from '../api/space';
+import { installFsApi } from '../api/fs';
+import { installBootApi } from '../api/boot';
+import { installFailApi } from '../api/fail';
+import { openWag } from '../lua/bind';
+
+/// 虚拟安装根。
+export const INSTALL_ROOT = '/game';
+
+/// 内容提供者：把相对路径变成文件内容。
+///
+/// 【为什么注入】Node 测试用 fs 读，浏览器用 fetch 读；boot 不关心来源。
+export interface ContentProvider {
+    /// 取一个文件的内容（相对 content/ 的路径，例如 `Luminosa/WagLib/init.lua`）。
+    read(relPath: string): Promise<string>;
+}
+
+/// 启动结果。
+export interface BootResult {
+    /// Lua 状态。
+    lua: LuaState;
+    /// 引擎门面。
+    engine: Engine;
+    /// 绑定上下文。
+    api: ApiContext;
+}
+
+/// 启动引擎：建状态、装 API、挂内容、跑引导脚本。
+///
+/// @param wasmUri liblua5.1.wasm 的地址
+/// @param provider 内容提供者
+export async function boot(wasmUri: string, provider: ContentProvider): Promise<BootResult> {
+    // 1) 创建 Lua 状态（已装标准库、封堵、钩子槽）。
+    const lua = await LuaState.create(wasmUri);
+    // 2) 创建引擎门面。
+    const engine = new Engine();
+    // 3) 构造绑定上下文。
+    const api = makeApiContext(lua, engine);
+    // 4) 把内容字节挂进 MEMFS（模型 A：只挂字节，不解码）。
+    for (const rel of CONTENT_FILES) {
+        // 读内容（文本）。
+        const content = await provider.read(rel);
+        // 挂到虚拟根下。
+        lua.mountFile(`${INSTALL_ROOT}/${rel}`, content);
+    }
+    // 5) 在全局 wag 表上注册所有 API。
+    openWag(api.luaCtx);
+    // 按分组注册。
+    installEngineApi(api);
+    installTimeApi(api);
+    installLogApi(api);
+    installSpaceApi(api);
+    installFsApi(api);
+    installBootApi(api);
+    installFailApi(api);
+    // 弹掉 wag 表（openWag 留了一张在栈顶）。
+    api.luaCtx.api.lua_settop(api.luaCtx.L, api.luaCtx.api.lua_gettop(api.luaCtx.L) - 1);
+    // 6) 发布 install_root。
+    publishInstallRoot(api);
+    // 7) 设置 package.path（前置虚拟根）。
+    setupPackagePath(api);
+    // 8) 运行引导脚本。
+    lua.doFileSync(`${INSTALL_ROOT}/Luminosa/WagLib/init.lua`);
+    // 返回结果。
+    return { lua, engine, api };
+}
+
+/// 把 install_root 写进 wag 表。
+function publishInstallRoot(api: ApiContext): void {
+    // 取 Lua 上下文。
+    const lc = api.luaCtx;
+    // 取全局 wag（栈顶 +1）。
+    lc.api.lua_getglobal(lc.L, 'wag');
+    // 压字符串。
+    lc.api.lua_pushstring(lc.L, INSTALL_ROOT);
+    // 设字段。
+    lc.api.lua_setfield(lc.L, -2, 'install_root');
+    // 弹掉 wag。
+    lc.api.lua_settop(lc.L, lc.api.lua_gettop(lc.L) - 1);
+}
+
+/// 设置 package.path：前置 `<root>/Luminosa/?.lua` 与 `<root>/Luminosa/?/init.lua`。
+function setupPackagePath(api: ApiContext): void {
+    // 取 Lua 上下文。
+    const lc = api.luaCtx;
+    // 用 Lua 代码拼接（与原生一致：读当前值再前置）。
+    const code =
+        `package.path = [=[${INSTALL_ROOT}/Luminosa/?.lua;${INSTALL_ROOT}/Luminosa/?/init.lua]=] .. ';' .. package.path`;
+    // 执行（同步；失败抛错）。
+    api.lua.doStringSync(code, 'package.path');
+}

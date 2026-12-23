@@ -1,0 +1,69 @@
+// =============================================================================
+//  tests/boot.test.ts
+//
+//  启动编排的集成测试：用 Node fs 提供内容，跑完引导脚本。
+//
+//  【测试什么】
+//    · 能建状态、挂内容、装 API、跑完引导脚本
+//    · wag.install_root 是虚拟根
+//    · package.path 已前置虚拟根
+//    · 引导脚本走到步骤 6（wag.boot.run 置上帧循环标志）
+//    · 缺失的原语（如 wag.container）只产生 L2，不中断启动
+// =============================================================================
+
+import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { boot, INSTALL_ROOT, type ContentProvider } from '../src/boot/boot';
+
+/// 仓库根与 wasm 路径。
+const here = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.join(here, '..');
+const WASM_URI = path.join(ROOT, 'third_party', 'wasmoon-lua5.1', 'dist', 'liblua5.1.wasm');
+
+/// 用 Node fs 读 content/ 的提供者。
+const fsProvider: ContentProvider = {
+    async read(rel: string): Promise<string> {
+        // 读 content/ 下的文件（UTF-8 文本）。
+        return readFileSync(path.join(ROOT, 'content', rel), 'utf8');
+    },
+};
+
+describe('boot', () => {
+    it('runs the bootstrap script to step 6', async () => {
+        // 启动。
+        const result = await boot(WASM_URI, fsProvider);
+        try {
+            // 1) install_root 是虚拟根。
+            expect(result.lua.lua.doStringSync('return wag.install_root')).toBe(INSTALL_ROOT);
+            // 2) package.path 已前置虚拟根。
+            const pp = result.lua.lua.doStringSync('return package.path') as string;
+            expect(pp.startsWith(`${INSTALL_ROOT}/Luminosa/?.lua`)).toBe(true);
+            // 3) 引导脚本跑到了步骤 6：帧循环标志已置上。
+            expect(result.engine.state.frameLoopWasRequested()).toBe(true);
+            // 4) 日志里有步骤 6 的记录。
+            expect(result.engine.log.toText()).toContain('步骤 6：请求进入帧循环');
+            // 5) wag 表已建立。
+            expect(result.lua.lua.doStringSync('return type(wag)')).toBe('table');
+        } finally {
+            // 关闭状态。
+            result.lua.close();
+        }
+    });
+
+    it('reports a missing primitive as L2 without aborting boot', async () => {
+        // 启动。
+        const result = await boot(WASM_URI, fsProvider);
+        try {
+            // 缺失的原语（wag.container 还没接）产生 L2 日志。
+            const logs = result.engine.log.toText();
+            expect(logs).toContain('模块装载失败');
+            // 但引导脚本仍跑完（帧循环标志已置）。
+            expect(result.engine.state.frameLoopWasRequested()).toBe(true);
+        } finally {
+            // 关闭状态。
+            result.lua.close();
+        }
+    });
+});
