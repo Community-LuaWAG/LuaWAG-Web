@@ -1,0 +1,20 @@
+{
+  "name": "luawag-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "LuaWAG engine Web port (TypeScript + WebGL2 + wasmoon-lua5.1)",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vite": "^7.0.0",
+    "vitest": "^3.2.0"
+  }
+}
