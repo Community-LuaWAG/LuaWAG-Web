@@ -828,6 +828,59 @@ export class ContainerPoolSet {
         // 返回候选。
         return out;
     }
+
+    /// 单个容器 vs 一组的碰撞检查（check_one 的引擎侧实现）。
+    ///
+    /// 【语义】只报 (self, other)，不报 (other, self)；不跳过自己。
+    /// 【与原生一致】不走网格（扫描全部条目），因此候选数 = 条目数。
+    checkOne(handle: number, groupB: number): number[] {
+        // 取自身容器（无效 ⇒ 抛 L4；调用方先校验过）。
+        const self = this.get(handle);
+        // 自身的池与下标。
+        const poolId = handlePool(handle);
+        const index = handleIndex(handle);
+        // 取自身判定条目。
+        const selfHit = this.pool(poolId).sideTable().find(index);
+        // 没有条目 ⇒ 内部不变量被破坏（调用方保证 collides=true）。
+        if (selfHit === undefined) {
+            failInternal(`checkOne：句柄 ${handle} 没有判定条目（collides=false 或侧表未同步）`);
+        }
+        // 结果：扁平数组 [a1,b1,a2,b2,...]。
+        const out: number[] = [];
+        // 扫描所有池的存活容器。
+        for (const p of this.pools) {
+            // 逐下标。
+            for (let i = 0; i < POOL_CAPACITY; i++) {
+                // 只看存活槽。
+                if (p.stateOf(i) !== 1) {
+                    continue;
+                }
+                // 跳过自己。
+                const h = makeHandle(p.poolId(), i, p.generationOf(i));
+                if (h === handle) {
+                    continue;
+                }
+                // 取容器。
+                const c = p.at(i);
+                // 组号必须匹配。
+                if (c.group !== groupB) {
+                    continue;
+                }
+                // 取判定条目。
+                const hit = p.sideTable().find(i);
+                if (hit === undefined) {
+                    continue;
+                }
+                // 窄相。
+                if (hitOverlap(selfHit, self.x, self.y, self.rot, hit, c.x, c.y, c.rot)) {
+                    // 报 (self, other)。
+                    out.push(handle, h);
+                }
+            }
+        }
+        // 返回扁平数组。
+        return out;
+    }
 }
 
 // -----------------------------------------------------------------------------

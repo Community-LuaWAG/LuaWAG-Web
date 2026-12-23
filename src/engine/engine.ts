@@ -53,6 +53,10 @@ export class Engine {
     /// 【为什么挂在引擎上】分派器是“服务级引用”，生命周期与引擎一致；
     ///   Lua 侧只通过 wag.container.set_dispatcher 设置，不直接持有。
     public dispatcherRef: number | null = null;
+    /// 本帧的碰撞请求（帧末清空）。
+    public collisionRequests: import('../api/collide').CollisionRequest[] = [];
+    /// 最近一次碰撞统计（只读）。
+    public collisionStats = { ms: 0, requests: 0, items: 0, candidates: 0, hits: 0 };
 
     // ---- 尺寸 ----
     /// 内部渲染目标宽（默认 1920）。

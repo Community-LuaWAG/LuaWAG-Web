@@ -24,6 +24,13 @@ import type { Renderer } from '../gfx/renderer';
 import { setLogicFrame } from '../api/time';
 import type { InputEvent } from '../platform/input-event';
 import { makeRect } from '../space/rect';
+import type { Engine as EngineType } from './engine';
+
+/// 记一条 L2 日志（碰撞回调失败用）。
+function engLogWarn(engine: EngineType, message: string): void {
+    // 走引擎日志（分类 script）。
+    engine.log.warn('script', message, Date.now());
+}
 
 /// 钩子调用器：按名取 wag.hook[name] 并 pcall（1 参 0 返回）。
 export class HookCaller {
@@ -200,9 +207,21 @@ export class EngineHost {
                 const name = fs.mode === FrameMode.Normal ? 'on_frame_main' : 'on_frame_pause';
                 this.hooks.call(name, this.frameInfo(fs));
             },
-            // 阶段 6：碰撞（最小骨架先不跑）。
-            runCollisions: () => {
-                // 碰撞在后续接。
+            // 阶段 6：碰撞（Main 分支执行，Pause 分支丢弃）。
+            runCollisions: (mode) => {
+                // 取引擎与 Lua。
+                const eng = this.engine;
+                // Pause 分支：丢弃本帧声明（unref 回调），不检测。
+                if (mode === FrameMode.Paused) {
+                    // 释放回调引用并清空。
+                    for (const r of eng.collisionRequests) {
+                        this.lua.api.luaL_unref(this.lua.L, -10000, r.callbackRef);
+                    }
+                    eng.collisionRequests.length = 0;
+                    return;
+                }
+                // Main 分支：跑碰撞。
+                this.runCollisionsMain();
             },
             // 阶段 7：渲染开始。
             beginRender: (fs) => {
@@ -278,6 +297,97 @@ export class EngineHost {
                 // 更新尺寸（输出尺寸由平台层维护）。
             },
         };
+    }
+
+    /// 执行本帧的碰撞（Main 分支）。
+    ///
+    /// 【语义（与原生一致）】
+    ///   · 每帧重建判定（第一版，先保证语义正确）；
+    ///   · pair 请求：检两组之间；one 请求：单个 vs 一组；
+    ///   · 回调收**扁平数组** `{ a1, b1, ... }`（1 基）；
+    ///   · 同一对每帧最多一次；回调报错记 L2 后继续；
+    ///   · 帧末清空请求并 unref 回调。
+    private runCollisionsMain(): void {
+        // 取引擎与 Lua。
+        const eng = this.engine;
+        // 本帧没有请求：统计清零并返回。
+        if (eng.collisionRequests.length === 0) {
+            eng.collisionStats = { ms: 0, requests: 0, items: 0, candidates: 0, hits: 0 };
+            return;
+        }
+        // 开始计时（performance.now，毫秒）。
+        const t0 = performance.now();
+        // 统计：请求数。
+        const stats = { ms: 0, requests: eng.collisionRequests.length, items: 0, candidates: 0, hits: 0 };
+        // 逐请求执行。
+        for (const req of eng.collisionRequests) {
+            // 命中对（扁平数组）。
+            let hits: number[];
+            // 按种类计算。
+            if (req.kind === 'pair') {
+                // 两组之间。
+                const pairs = eng.containers.checkGroups(req.groupA, req.groupB);
+                // 展开成扁平数组（a,b 交替）。
+                hits = [];
+                for (const p of pairs) {
+                    hits.push(p.a, p.b);
+                }
+            } else {
+                // 单个 vs 一组。
+                hits = eng.containers.checkOne(req.handle, req.groupB);
+            }
+            // 候选数：pair 用组内候选；one 用条目数（近似：用命中数）。
+            // 说明：原生候选数来自网格；这里用命中数近似，只影响 stats。
+            stats.candidates += hits.length / 2;
+            // 命中数。
+            stats.hits += hits.length / 2;
+            // 调回调（传入扁平数组）。
+            this.callCollisionCallback(req.callbackRef, hits);
+            // 释放回调引用。
+            this.lua.api.luaL_unref(this.lua.L, -10000, req.callbackRef);
+        }
+        // 清空请求。
+        eng.collisionRequests.length = 0;
+        // 记录耗时。
+        stats.ms = performance.now() - t0;
+        // 保存统计。
+        eng.collisionStats = stats;
+    }
+
+    /// 调一个碰撞回调，传入扁平数组。
+    ///
+    /// 【失败处理】回调抛错 ⇒ 记 L2，帧继续。
+    private callCollisionCallback(ref: number, flat: number[]): void {
+        // 取 API 与状态地址。
+        const api = this.lua.api;
+        const L = this.lua.L;
+        // 记录栈顶（失败时恢复）。
+        const base = api.lua_gettop(L);
+        // 取回调函数。
+        api.lua_rawgeti(L, -10000, ref);
+        // 回调不是函数：记 L2 并返回。
+        if (api.lua_type(L, -1) !== 6) {
+            api.lua_settop(L, base);
+            engLogWarn(this.engine, '碰撞回调不是函数');
+            return;
+        }
+        // 压扁平数组（1 基）。
+        api.lua_createtable(L, flat.length, 0);
+        for (let i = 0; i < flat.length; i++) {
+            api.lua_pushnumber(L, flat[i]);
+            api.lua_rawseti(L, -2, i + 1);
+        }
+        // pcall（1 参 0 返回）。
+        const rc = api.lua_pcall(L, 1, 0, 0);
+        // 失败：取错误文本、记 L2。
+        if (rc !== 0) {
+            // 取错误文本。
+            const msg = api.lua_type(L, -1) === 4 ? api.lua_tostring(L, -1) : '(非字符串错误)';
+            // 记 L2。
+            engLogWarn(this.engine, `collide 回调报错：${msg}`);
+        }
+        // 恢复栈。
+        api.lua_settop(L, base);
     }
 
     /// 把引擎输入事件转成 info 表里的字段形状（D36）。
