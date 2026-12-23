@@ -472,6 +472,84 @@ export class Renderer {
         });
     }
 
+    /// 收集一个容器的四边形（emit_containers 用）。
+    ///
+    /// 【语义（与原生 draw_container_quad 一致）】
+    ///   · 尺寸取图片尺寸 × |sx| / |sy|；负缩放 = 镜像（只翻 UV，不改位置）；
+    ///   · 位置 (x, y) 是**左下角**，中心 = (x + w/2, y - h/2)；
+    ///   · 四角绕中心旋转 rot；颜色是容器的 rgba；
+    ///   · 颜色/UV 原样透传，坐标按 transform 映到目标窗口。
+    drawContainerQuad(
+        image: number,
+        x: number,
+        y: number,
+        sx: number,
+        sy: number,
+        rot: number,
+        layer: number,
+        z: number,
+        rgba: number,
+    ): void {
+        // 取图片尺寸（不存在 ⇒ 跳过；调用方应保证 img 有效）。
+        const img = this.images.get(image);
+        if (img === undefined) {
+            return;
+        }
+        // 尺寸：图片宽高 × |sx| / |sy|。
+        const w = img.w * Math.abs(sx);
+        const h = img.h * Math.abs(sy);
+        // 中心：左下角 (x, y) 加半宽、减半高（逻辑坐标 y 向上）。
+        const cx = x + w * 0.5;
+        const cy = y - h * 0.5;
+        // 旋转的余弦与正弦。
+        const cr = Math.cos(rot);
+        const sr = Math.sin(rot);
+        // 四个角的局部偏移（与原生一致：左上、右上、右下、左下）。
+        const ox = [-w * 0.5, w * 0.5, w * 0.5, -w * 0.5];
+        const oy = [h * 0.5, h * 0.5, -h * 0.5, -h * 0.5];
+        // UV：整张图；负缩放交换两对边（镜像）。
+        let u0 = 0;
+        let u1 = img.w;
+        let v0 = 0;
+        let v1 = img.h;
+        if (sx < 0) {
+            // 镜像：交换 u。
+            u0 = img.w;
+            u1 = 0;
+        }
+        if (sy < 0) {
+            // 镜像：交换 v。
+            v0 = img.h;
+            v1 = 0;
+        }
+        // 四角的 UV。
+        const uu = [u0, u1, u1, u0];
+        const vv = [v0, v0, v1, v1];
+        // 生成顶点。
+        const quad: Vertex[] = [];
+        for (let i = 0; i < 4; i++) {
+            // 绕中心旋转后平移。
+            const wx = cx + ox[i] * cr - oy[i] * sr;
+            const wy = cy + ox[i] * sr + oy[i] * cr;
+            // 映到目标窗口坐标。
+            const p = this.toWindow(wx, wy);
+            // 顶点：位置、z=0、像素 UV、颜色。
+            quad.push({ x: p.x, y: p.y, z: 0, u: uu[i], v: vv[i], color: rgba });
+        }
+        // 展开成两个三角形。
+        const verts: Vertex[] = [quad[0], quad[1], quad[2], quad[0], quad[2], quad[3]];
+        // 入列。
+        this.items.push({
+            stage: this.collectStage,
+            layer,
+            z,
+            image,
+            vertices: verts,
+            fan: false,
+            sequence: this.sequence++,
+        });
+    }
+
     // -------------------------------------------------------------------------
     //  帧结束：排序 + 绘制
     // -------------------------------------------------------------------------

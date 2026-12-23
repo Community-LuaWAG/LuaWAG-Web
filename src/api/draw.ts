@@ -166,9 +166,33 @@ export function installDrawApi(ctx: ApiContext): void {
             // 命令。
             return 0;
         },
-        // emit_containers()：最小骨架先不实现（容器渲染在后续）。
+        // emit_containers()：把存活且可见的容器发射成四边形。
+        //
+        // 【语义（与原生一致）】
+        //   · 遍历所有池的存活容器；
+        //   · visible=0 或 img=0 的跳过；
+        //   · 位置/缩放/旋转/颜色/层/z 来自容器字段；
+        //   · 坐标在收集时按逻辑→窗口变换。
         emit_containers: () => {
-            // 先做空壳：不报错，静默跳过。
+            // 相位守卫。
+            if (!eng.renderer?.drawsAllowed()) {
+                return luaFail(lc, '[L3] emit_containers 在渲染相位之外被调用');
+            }
+            // 遍历所有池。
+            for (let p = 0; p < eng.containers.poolCount(); p++) {
+                // 取池。
+                const pool = eng.containers.pool(p);
+                // 遍历存活容器。
+                pool.forEachLive((c) => {
+                    // 不可见或无贴图：跳过。
+                    if (c.visible === 0 || c.img === 0) {
+                        return;
+                    }
+                    // 收集四边形。
+                    eng.renderer?.drawContainerQuad(c.img, c.x, c.y, c.sx, c.sy, c.rot, c.layer, c.z, c.rgba);
+                });
+            }
+            // 命令：无返回值。
             return 0;
         },
         // load_shader(name, path)：最小骨架先不实现（自定义着色器在后续）。
