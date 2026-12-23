@@ -31,6 +31,7 @@ import { installBootApi } from '../api/boot';
 import { installFailApi } from '../api/fail';
 import { installDrawApi } from '../api/draw';
 import { installRngApi } from '../api/rng';
+import { installContainerApi } from '../api/container';
 import { openWag } from '../lua/bind';
 
 /// 虚拟安装根。
@@ -84,6 +85,7 @@ export async function boot(wasmUri: string, provider: ContentProvider): Promise<
     installFailApi(api);
     installDrawApi(api);
     installRngApi(api);
+    installContainerApi(api);
     // 弹掉 wag 表（openWag 留了一张在栈顶）。
     api.luaCtx.api.lua_settop(api.luaCtx.L, api.luaCtx.api.lua_gettop(api.luaCtx.L) - 1);
     // 6) 发布 install_root。

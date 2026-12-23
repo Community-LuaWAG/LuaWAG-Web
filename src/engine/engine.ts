@@ -48,6 +48,11 @@ export class Engine {
     public readonly containers = new ContainerPoolSet();
     /// 渲染器（浏览器里才注入；Node 测试为 undefined）。
     public renderer: Renderer | null = null;
+    /// 容器分派器在 Lua registry 里的引用（null = 未安装）。
+    ///
+    /// 【为什么挂在引擎上】分派器是“服务级引用”，生命周期与引擎一致；
+    ///   Lua 侧只通过 wag.container.set_dispatcher 设置，不直接持有。
+    public dispatcherRef: number | null = null;
 
     // ---- 尺寸 ----
     /// 内部渲染目标宽（默认 1920）。
