@@ -1,0 +1,278 @@
+// =============================================================================
+//  src/engine/loop.ts
+//
+//  帧循环：把 FramePipeline 与 Engine、Lua 钩子、渲染器接起来。
+//
+//  【与原生同构】
+//    · rAF 回调里判断是否到 next_due，到期跑**一帧**（D26）
+//    · 12 阶段顺序照原版（D27）
+//    · 阶段 1 定格帧模式、帧号、几何；阶段 11 应用状态
+//    · 隐藏标签页时停帧循环，恢复时重置节拍基准（D30）
+//
+//  【这里做接口对接，不承载逻辑】
+//    钩子调用、输入采样、渲染都在各自模块里；本文件只负责“按顺序调它们”。
+// =============================================================================
+
+import { Engine } from './engine';
+import type { FrameHooks, InputEventLike } from './frame';
+import { FramePipeline } from './frame';
+import { FrameMode } from './state';
+import { LuaState, HOOK_NAMES } from '../lua/state';
+import { pushTable, openWag, pop } from '../lua/bind';
+import type { LuaCtx, FieldTable } from '../lua/bind';
+import type { Renderer } from '../gfx/renderer';
+import { setLogicFrame } from '../api/time';
+
+/// 钩子调用器：按名取 wag.hook[name] 并 pcall（1 参 0 返回）。
+export class HookCaller {
+    /// Lua 状态。
+    private lua: LuaState;
+    /// 底层上下文。
+    private lc: LuaCtx;
+
+    /// 构造。
+    constructor(lua: LuaState) {
+        // 保存状态。
+        this.lua = lua;
+        this.lc = { api: lua.api, L: lua.L };
+    }
+
+    /// 调一个钩子，传入帧信息表（或空表）。
+    ///
+    /// 【失败处理】脚本抛错 ⇒ L2：记日志，帧结构继续。
+    /// 【返回】是否成功（调用方一般不关心）。
+    call(name: string, info: FieldTable | null): boolean {
+        // 取 API 与状态地址。
+        const api = this.lc.api;
+        const L = this.lc.L;
+        // 记录栈顶（失败时恢复）。
+        const base = api.lua_gettop(L);
+        // 取全局 wag → wag.hook → 槽。
+        api.lua_getglobal(L, 'wag');
+        api.lua_getfield(L, -1, 'hook');
+        api.lua_getfield(L, -1, name);
+        // 槽不是函数 ⇒ 记 L2 并返回（不终止）。
+        if (api.lua_type(L, -1) !== 6) {
+            // 恢复栈。
+            api.lua_settop(L, base);
+            // 记一条。
+            this.logL2(`钩子槽 ${name} 不是函数`);
+            return false;
+        }
+        // 压实参：info 为空时传空表。
+        pushTable(this.lc, info ?? {});
+        // pcall（1 参 0 返回；errfunc=0）。
+        const rc = api.lua_pcall(L, 1, 0, 0);
+        // 失败：取错误文本、恢复栈、记 L2。
+        if (rc !== 0) {
+            // 取栈顶错误。
+            const msg = api.lua_type(L, -1) === 4 ? api.lua_tostring(L, -1) : '(非字符串错误)';
+            // 恢复栈。
+            api.lua_settop(L, base);
+            // 记 L2。
+            this.logL2(`脚本钩子执行出错（${name}）：${msg}`);
+            return false;
+        }
+        // 成功：恢复栈。
+        api.lua_settop(L, base);
+        return true;
+    }
+
+    /// 记一条 L2 日志。
+    private logL2(message: string): void {
+        // 走引擎日志（分类 script）。
+        // 说明：日志器在引擎门面里；这里通过钩子调用方的静态引用拿不到，
+        // 由调用方在构造时注入（见下面的 setLogger）。
+        if (this.logger !== null) {
+            this.logger(message);
+        }
+    }
+
+    /// 日志回调（由引擎注入）。
+    private logger: ((message: string) => void) | null = null;
+
+    /// 注入日志回调。
+    setLogger(fn: (message: string) => void): void {
+        // 保存回调。
+        this.logger = fn;
+    }
+}
+
+/// 把帧管线、引擎与钩子接起来的宿主。
+export class EngineHost {
+    /// 引擎门面。
+    public readonly engine: Engine;
+    /// Lua 状态。
+    public readonly lua: LuaState;
+    /// 钩子调用器。
+    private readonly hooks: HookCaller;
+    /// 帧管线。
+    public readonly pipeline: FramePipeline;
+    /// 渲染器（浏览器里有；Node 测试里为 null）。
+    private readonly renderer: Renderer | null;
+
+    /// 构造：组装钩子实现。
+    constructor(engine: Engine, lua: LuaState, renderer: Renderer | null) {
+        // 保存引用。
+        this.engine = engine;
+        this.lua = lua;
+        this.renderer = renderer;
+        // 建钩子调用器并注入日志。
+        this.hooks = new HookCaller(lua);
+        this.hooks.setLogger((m) => engine.log.warn('script', m, Date.now()));
+        // 构造帧管线的依赖。
+        const hooks: FrameHooks = this.makeFrameHooks();
+        // 建帧管线。
+        this.pipeline = new FramePipeline(hooks, engine.state);
+    }
+
+    /// 组装帧管线依赖。
+    private makeFrameHooks(): FrameHooks {
+        // 取引擎。
+        const eng = this.engine;
+        // 返回实现。
+        return {
+            // 阶段 1：几何快照（从引擎与平台读）。
+            snapshotGeometry: () => {
+                // 平台层每帧更新尺寸；这里取引擎里记录的值。
+                return eng.geometrySnapshot();
+            },
+            // 阶段 1：重算视口变换（映射域是内部目标）。
+            recomputeViewport: (renderSize) => {
+                // 用内部目标尺寸作为“窗口”重算。
+                eng.viewport.recompute({ l: 0, b: 0, w: renderSize.w, h: renderSize.h });
+            },
+            // 阶段 2：节拍（管线自己算 due；这里返回 0）。
+            rateControl: () => 0,
+            // 阶段 3：事件消费（最小骨架先没有关闭/焦点事件）。
+            consumeEvents: () => {
+                return { closeRequested: false, focusGained: false, focusLost: false };
+            },
+            // 阶段 3：焦点钩子（先不调；后续接）。
+            onFocusGain: () => {
+                this.hooks.call('on_focus_gain', null);
+            },
+            // 阶段 3：焦点钩子。
+            onFocusLose: () => {
+                this.hooks.call('on_focus_lose', null);
+            },
+            // 阶段 4：输入采样（最小骨架先不接 DOM；后续接）。
+            sampleInput: () => {
+                return [];
+            },
+            // 阶段 4：事件钩子（有事件才调）。
+            onEvent: (events) => {
+                this.hooks.call('on_event', {
+                    dtg: 1 / 60,
+                    frame: this.pipeline.fs.frameCount,
+                    event: events as unknown as FieldTable['event'],
+                });
+            },
+            // 阶段 5：on_frame_ext。
+            callFrameExt: (fs) => {
+                this.hooks.call('on_frame_ext', this.frameInfo(fs));
+            },
+            // 阶段 6：Main 或 Pause。
+            callFrameMainOrPause: (fs) => {
+                // 按帧模式选钩子。
+                const name = fs.mode === FrameMode.Normal ? 'on_frame_main' : 'on_frame_pause';
+                this.hooks.call(name, this.frameInfo(fs));
+            },
+            // 阶段 6：碰撞（最小骨架先不跑）。
+            runCollisions: () => {
+                // 碰撞在后续接。
+            },
+            // 阶段 7：渲染开始。
+            beginRender: (fs) => {
+                // 取渲染器；没有就跳过。
+                const r = this.renderer;
+                if (r === null) {
+                    return;
+                }
+                // 取 render 矩形与内部目标尺寸。
+                const vp = this.engine.viewport;
+                const renderRect = vp.getRender();
+                const size = this.engine.renderSize();
+                // 开始帧（绑定内部目标 + 两次清屏 + 算矩阵）。
+                r.beginFrame(size.w, size.h, renderRect);
+                // 设逻辑时间帧。
+                setLogicFrame(fs.frameCount);
+                r.setLogicFrame(fs.frameCount);
+                // 调 on_render_begin。
+                this.hooks.call('on_render_begin', this.frameInfo(fs));
+            },
+            // 阶段 8：场景渲染。
+            callRenderMainOrPause: (fs) => {
+                // 按帧模式选钩子。
+                const name = fs.mode === FrameMode.Normal ? 'on_render_main' : 'on_render_pause';
+                this.hooks.call(name, this.frameInfo(fs));
+            },
+            // 阶段 9：Ext 渲染与收尾。
+            callRenderExtAndEnd: (fs) => {
+                // 切到 Ext 阶段。
+                this.renderer?.beginExtStage();
+                // 调 on_render_ext。
+                this.hooks.call('on_render_ext', this.frameInfo(fs));
+                // 调 on_render_end。
+                this.hooks.call('on_render_end', this.frameInfo(fs));
+            },
+            // 阶段 9 之后：帧末 flush（排序 + 提交）。
+            endFrame: () => {
+                // 关闭绘制闸。
+                this.renderer?.endDrawPhase();
+                // 排序并绘制。
+                this.renderer?.endFrame();
+            },
+            // 阶段 10：快照（显式请求在阶段 12 捕获；这里空壳）。
+            snapshot: () => {
+                // 保留阶段序号与休眠门。
+            },
+            // 阶段 11：状态应用。
+            applyState: () => {
+                // 应用状态（暂停源、目标帧率）。
+                this.engine.state.applyPendingState();
+                // 应用尺寸类请求。
+                this.engine.applyPendingGeometry();
+            },
+            // 阶段 12：present 与快照捕获。
+            present: (fs) => {
+                // 取渲染器；没有就跳过。
+                const r = this.renderer;
+                if (r === null) {
+                    return;
+                }
+                // 呈现（内部目标 → 默认帧缓冲）。
+                r.presentFrame(this.engine.currentPresentMode(), this.engine.currentPresentFilter());
+                // 有快照请求：present 之后读像素（D45）。
+                if (r.isSnapshotRequested()) {
+                    r.captureSnapshot();
+                }
+                // 更新尺寸（输出尺寸由平台层维护）。
+            },
+        };
+    }
+
+    /// 构造帧信息表（info）。
+    private frameInfo(fs: import('./frame').FrameState): FieldTable {
+        // 字段：dtg / frame / dragging / has_focus / event。
+        return {
+            dtg: fs.dtg,
+            frame: fs.frameCount,
+            dragging: fs.dragging,
+            has_focus: fs.hasFocus,
+            // event 只在 on_event 上传；其余钩子为 nil（这里不写）。
+        };
+    }
+
+    /// 跑一帧（供主循环调用）。
+    runFrame(nowMs: number): boolean {
+        // 交给帧管线。
+        return this.pipeline.runOneFrame(nowMs);
+    }
+
+    /// 调生命周期钩子（on_game_init / on_game_exit）。
+    callLifecycle(name: string): boolean {
+        // 生命周期钩子收空表。
+        return this.hooks.call(name, null);
+    }
+}

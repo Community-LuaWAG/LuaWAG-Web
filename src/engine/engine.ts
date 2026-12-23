@@ -21,6 +21,7 @@ import { Viewport } from '../space/rect';
 import { RngRegistry } from '../rng/rng';
 import { Input } from '../input/input';
 import { ContainerPoolSet } from '../container/pool';
+import type { Renderer } from '../gfx/renderer';
 
 /// 呈现方式：letterbox 或 stretch。
 export type PresentMode = 'letterbox' | 'stretch';
@@ -45,6 +46,8 @@ export class Engine {
     public readonly input = new Input();
     /// 容器池集合。
     public readonly containers = new ContainerPoolSet();
+    /// 渲染器（浏览器里才注入；Node 测试为 undefined）。
+    public renderer: Renderer | null = null;
 
     // ---- 尺寸 ----
     /// 内部渲染目标宽（默认 1920）。

@@ -29,6 +29,7 @@ import { installSpaceApi } from '../api/space';
 import { installFsApi } from '../api/fs';
 import { installBootApi } from '../api/boot';
 import { installFailApi } from '../api/fail';
+import { installDrawApi } from '../api/draw';
 import { openWag } from '../lua/bind';
 
 /// 虚拟安装根。
@@ -80,6 +81,7 @@ export async function boot(wasmUri: string, provider: ContentProvider): Promise<
     installFsApi(api);
     installBootApi(api);
     installFailApi(api);
+    installDrawApi(api);
     // 弹掉 wag 表（openWag 留了一张在栈顶）。
     api.luaCtx.api.lua_settop(api.luaCtx.L, api.luaCtx.api.lua_gettop(api.luaCtx.L) - 1);
     // 6) 发布 install_root。
