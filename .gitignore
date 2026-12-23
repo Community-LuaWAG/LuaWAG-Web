@@ -1,0 +1,10 @@
+/DeveloperDocuments/
+
+node_modules/
+dist/
+.vite/
+*.local
+
+# 构建产物与缓存
+coverage/
+*.tsbuildinfo
