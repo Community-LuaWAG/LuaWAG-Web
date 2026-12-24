@@ -33,6 +33,8 @@ import { installDrawApi } from '../api/draw';
 import { installRngApi } from '../api/rng';
 import { installContainerApi } from '../api/container';
 import { installCollideApi } from '../api/collide';
+import { installAudioApi } from '../api/audio';
+import { OggDecoder } from '../audio/ogg';
 import { openWag } from '../lua/bind';
 
 /// 虚拟安装根。
@@ -60,11 +62,16 @@ export interface BootResult {
 ///
 /// @param wasmUri liblua5.1.wasm 的地址
 /// @param provider 内容提供者
-export async function boot(wasmUri: string, provider: ContentProvider): Promise<BootResult> {
+/// @param oggModuleUrl OGG 解码器模块的地址（可选；不给则 .ogg 加载报 L3）
+export async function boot(wasmUri: string, provider: ContentProvider, oggModuleUrl?: string): Promise<BootResult> {
     // 1) 创建 Lua 状态（已装标准库、封堵、钩子槽）。
     const lua = await LuaState.create(wasmUri);
     // 2) 创建引擎门面。
     const engine = new Engine();
+    // 2.5) 有解码器地址就异步初始化 OGG 解码器（D12：异步只发生在 JS 编排层）。
+    if (oggModuleUrl !== undefined) {
+        engine.ogg = await OggDecoder.create(oggModuleUrl);
+    }
     // 3) 构造绑定上下文。
     const api = makeApiContext(lua, engine);
     // 4) 把内容字节挂进 MEMFS（模型 A：只挂字节，不解码）。
@@ -88,6 +95,7 @@ export async function boot(wasmUri: string, provider: ContentProvider): Promise<
     installRngApi(api);
     installContainerApi(api);
     installCollideApi(api);
+    installAudioApi(api);
     // 弹掉 wag 表（openWag 留了一张在栈顶）。
     api.luaCtx.api.lua_settop(api.luaCtx.L, api.luaCtx.api.lua_gettop(api.luaCtx.L) - 1);
     // 6) 发布 install_root。

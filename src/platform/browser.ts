@@ -18,6 +18,7 @@ import { DomInput } from './dom-input';
 import { Renderer } from '../gfx/renderer';
 import type { Engine } from '../engine/engine';
 import { setMouseRelativeHandler } from '../api/input';
+import { BrowserAudioDevice } from '../audio/browser-device';
 
 /// 浏览器平台接线器。
 export class BrowserPlatform {
@@ -27,13 +28,19 @@ export class BrowserPlatform {
     public readonly renderer: Renderer;
     /// DOM 输入。
     public readonly domInput: DomInput;
+    /// 音频设备（创建失败时为 null ⇒ 静音模式）。
+    public readonly audioDevice: BrowserAudioDevice | null;
     /// 引擎引用。
     private readonly engine: Engine;
 
-    /// 构造：创建 canvas 管理器、渲染器与 DOM 输入。
-    constructor(canvas: HTMLCanvasElement, engine: Engine) {
+    /// 构造：创建 canvas 管理器、渲染器、DOM 输入与音频设备。
+    ///
+    /// @param audioWorkletUrl 编译后的 worklet 模块地址（可选）
+    constructor(canvas: HTMLCanvasElement, engine: Engine, audioDevice: BrowserAudioDevice | null = null) {
         // 保存引擎引用。
         this.engine = engine;
+        // 保存音频设备（可能为 null）。
+        this.audioDevice = audioDevice;
         // 创建 canvas 管理器。
         this.surface = new CanvasSurface(canvas);
         // 创建渲染器（WebGL2）。
@@ -65,9 +72,11 @@ export class BrowserPlatform {
         this.domInput.pollGamepads();
     }
 
-    /// 卸载：移除 DOM 监听器。
+    /// 卸载：移除 DOM 监听器并关闭音频设备。
     dispose(): void {
         // 卸载 DOM 输入。
         this.domInput.dispose();
+        // 关闭音频设备。
+        this.audioDevice?.shutdown();
     }
 }

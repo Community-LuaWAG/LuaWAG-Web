@@ -21,6 +21,8 @@ import { Viewport } from '../space/rect';
 import { RngRegistry } from '../rng/rng';
 import { Input } from '../input/input';
 import { ContainerPoolSet } from '../container/pool';
+import { AudioSystem } from '../audio/audio';
+import type { OggDecoder } from '../audio/ogg';
 import type { Renderer } from '../gfx/renderer';
 
 /// 呈现方式：letterbox 或 stretch。
@@ -46,6 +48,10 @@ export class Engine {
     public readonly input = new Input();
     /// 容器池集合。
     public readonly containers = new ContainerPoolSet();
+    /// 音频子系统（主线程侧：资源表、voice 表、命令队列）。
+    public readonly audio = new AudioSystem();
+    /// OGG 解码器（启动时若提供了 oggModuleUrl 就注入；否则 null）。
+    public ogg: OggDecoder | null = null;
     /// 渲染器（浏览器里才注入；Node 测试为 undefined）。
     public renderer: Renderer | null = null;
     /// 容器分派器在 Lua registry 里的引用（null = 未安装）。

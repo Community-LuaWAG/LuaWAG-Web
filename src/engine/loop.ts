@@ -160,6 +160,13 @@ export class EngineHost {
                 // 用内部目标尺寸作为“窗口”重算。
                 eng.viewport.recompute({ l: 0, b: 0, w: renderSize.w, h: renderSize.h });
             },
+            // 阶段 1 末尾：音频泵与提交。
+            audioPumpAndCommit: () => {
+                // 排空回执（Web 端回执由消息回调直接更新；这里是同步点）。
+                eng.audio.pump();
+                // 把本帧排队的命令压入发送队列。
+                eng.audio.commit();
+            },
             // 阶段 2：节拍（管线自己算 due；这里返回 0）。
             rateControl: () => 0,
             // 阶段 3：事件消费（最小骨架先没有关闭/焦点事件）。

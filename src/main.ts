@@ -21,6 +21,9 @@ import { boot } from './boot/boot';
 import type { ContentProvider } from './boot/boot';
 import { EngineHost } from './engine/loop';
 import { BrowserPlatform } from './platform/browser';
+import { BrowserAudioDevice } from './audio/browser-device';
+// worklet 模块地址（Vite 把 worklet.ts 编成独立模块并给出 URL）。
+import audioWorkletUrl from './audio/worklet.ts?worker&url';
 
 // -----------------------------------------------------------------------------
 //  内容提供者（Vite 的 raw 导入）
@@ -68,10 +71,42 @@ async function main(): Promise<void> {
     }
     // wasm 地址：Vite 把 wasm 当静态资源处理。
     const wasmUri = new URL('../third_party/wasmoon-lua5.1/dist/liblua5.1.wasm', import.meta.url).href;
-    // 启动（异步部分）。
-    const { lua, engine } = await boot(wasmUri, bundleContentProvider());
-    // 建平台接线（渲染器 + DOM 输入）。
-    const platform = new BrowserPlatform(canvas, engine);
+    // OGG 解码器模块地址（stb_vorbis 独立 WASM，单文件内嵌）。
+    const oggModuleUrl = new URL('../third_party/stb-vorbis-wasm/dist/stb-vorbis.mjs', import.meta.url).href;
+    // 启动（异步部分）；带上 OGG 解码器地址。
+    const { lua, engine } = await boot(wasmUri, bundleContentProvider(), oggModuleUrl);
+    // 建音频设备（失败 ⇒ 静音模式，不终止）。
+    let audioDevice: BrowserAudioDevice | null = null;
+    try {
+        // 建 AudioContext 与 worklet 节点。
+        audioDevice = await BrowserAudioDevice.create(audioWorkletUrl);
+        // 装进音频系统。
+        engine.audio.setDevice(audioDevice);
+    } catch (e) {
+        // 记一条 L2（不终止）。
+        console.warn('[audio] 音频设备不可用，进入静音模式：', e);
+    }
+    // 首次用户手势时解锁音频（浏览器自动播放策略）。
+    if (audioDevice !== null) {
+        // 任意一次 pointerdown / keydown 触发解锁（只需一次）。
+        const unlock = (): void => {
+            // 尝试恢复 AudioContext。
+            void audioDevice?.unlock().then((ok) => {
+                // 成功：解除静音（下一次 play 才会真正出声）。
+                if (ok) {
+                    engine.audio.setDevice(audioDevice);
+                }
+            });
+            // 移除监听（只需一次）。
+            window.removeEventListener('pointerdown', unlock);
+            window.removeEventListener('keydown', unlock);
+        };
+        // 监听两种手势。
+        window.addEventListener('pointerdown', unlock);
+        window.addEventListener('keydown', unlock);
+    }
+    // 建平台接线（渲染器 + DOM 输入 + 音频设备）。
+    const platform = new BrowserPlatform(canvas, engine, audioDevice);
     // 建帧循环宿主。
     const host = new EngineHost(engine, lua, platform.renderer);
     // 把窗口事件接到 DOM 输入。

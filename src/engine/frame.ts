@@ -181,6 +181,11 @@ export interface FrameHooks {
     };
     /// 阶段 1：重新计算视口变换（输入内部目标尺寸）。
     recomputeViewport(renderSize: Rect): void;
+    /// 阶段 1 末尾：音频泵（排空回执）与提交（本帧命令入队）。
+    ///
+    /// 【为什么放在阶段 1】与原生同位置：让本帧钩子看到“本帧一致”的
+    ///   is_active 状态；提交上一帧钩子里排队的命令 ⇒ 延迟 ≤1 帧。
+    audioPumpAndCommit?(): void;
     /// 阶段 2：节拍记账，返回下一帧的 due 时刻（毫秒）；0 表示未建立基准。
     rateControl(nowMs: number): number;
     /// 阶段 3：消费事件位（焦点/关闭）；返回是否收到关闭请求。
@@ -369,6 +374,10 @@ export class FramePipeline {
         this.fs.dragging = false;
         // 第 4 件的一部分：重新计算视口变换（映射域是内部目标）。
         this.hooks.recomputeViewport(this.fs.renderSize);
+        // 第 9 件：音频泵（排空回执）与提交（本帧命令入队）。
+        // 【为什么在这里】与原生同位置：本帧钩子看到一致的 is_active 状态，
+        //   上一帧排队的命令在本帧开头提交（延迟 ≤1 帧）。
+        this.hooks.audioPumpAndCommit?.();
         // 清掉当前钩子（报错上下文从这里开始）。
         this.fs.currentHook = null;
     }
