@@ -99,6 +99,10 @@ describe('boot', () => {
             expect(result.lua.lua.doStringSync('return type(wag.font)')).toBe('table');
             // draw 的 draw_glyphs 已接。
             expect(result.lua.lua.doStringSync('return type(wag.draw.draw_glyphs)')).toBe('function');
+            // draw 的状态与着色器函数已接（§29）。
+            for (const fn of ['get_state', 'reset_state', 'load_shader', 'unload_shader', 'set_state']) {
+                expect(result.lua.lua.doStringSync(`return type(wag.draw.${fn})`)).toBe('function');
+            }
             // lookup 的形状：未找到时字段为 nil（D11）。
             expect(result.lua.lua.doStringSync('return wag.image.lookup("nope").handle == nil')).toBe(true);
             // WagLib 的字体/图集库能装载（之前因缺 wag.image / wag.font 而失败）。
