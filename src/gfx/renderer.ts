@@ -323,17 +323,29 @@ export class Renderer {
     //  图片
     // -------------------------------------------------------------------------
 
-    /// 用 RGBA8 像素数据创建一张无名字的图片（字体图集页用），返回句柄。
+    /// 用 RGBA8 像素数据创建一张**带名字**的图片（字体图集页用），返回句柄。
     ///
-    /// 【为什么保留这个入口】字体图集页在原生里也是走 `create_image_from_rgba`
-    ///   建的无名字图片（名字是保留名 `__font:...`）。这里的句柄编码与
-    ///   `loadImage` 完全一致，都是 `ImageRegistry` 发的。
-    createImageFromPixels(width: number, height: number, pixels: Uint8Array, filter: ImageFilter = 'linear'): number {
+    /// 【过滤】默认线性（字形覆盖率需要平滑采样，与原生 create_image_from_rgba 一致）。
+    /// 【名字】字体图集页用保留名 `__font:<字体>:p<i>`；保留名的图片不允许脚本
+    ///   挂帧表 / 设锚点（与原生 is_reserved_image_handle 一致）。
+    createImage(name: string, width: number, height: number, pixels: Uint8Array, filter: ImageFilter = 'linear'): number {
+        // 同名覆盖：先卸载旧的。
+        const old = this.images.unloadByName(name);
+        // 删掉旧纹理。
+        if (old !== null) {
+            this.gl.deleteTexture(old);
+        }
         // 创建纹理。
         const tex = createTexture(this.gl, width, height, filter === 'nearest' ? this.gl.NEAREST : this.gl.LINEAR, pixels);
-        // 分配槽位并提交（保留名为空串：不进名字表）。
+        // 分配槽位并提交。
         const slot = this.images.allocSlot();
-        return this.images.commit(slot, '', width, height, tex, filter);
+        return this.images.commit(slot, name, width, height, tex, filter);
+    }
+
+    /// 销毁一张图片（字体图集页卸载用）。
+    destroyImage(name: string): void {
+        // 与按名卸载同一条路。
+        this.unloadImageByName(name);
     }
 
     /// 把一张已解码的图片登记为带名字的图片，返回句柄。
@@ -352,6 +364,74 @@ export class Renderer {
         const slot = this.images.allocSlot();
         // 提交。
         return this.images.commit(slot, name, width, height, tex, filter);
+    }
+
+    /// 从最近一次快照（CPU 副本）裁切一块，建成带名字的图片，返回句柄。
+    ///
+    /// 【快照是最终输出】含 letterbox，尺寸为输出尺寸（D45）。
+    /// 【坐标】x/y 是逻辑坐标（中心点），w/h 是逻辑尺寸；与原生
+    ///   load_image_from_snapshot 的取法一致：先映射到内部目标，再按
+    ///   present 盒缩放到输出，最后按最近整数取整。
+    /// 【过滤】快照是“照片”，用线性过滤（与原生一致）。
+    loadImageFromSnapshot(name: string, x: number, y: number, w: number, h: number): number {
+        // 取快照。
+        const snap = this.getSnapshot();
+        // 没有快照：抛错（调用方转 L3）。
+        if (snap === null) {
+            throw new Error('快照尚未生成（至少跑过一帧并调用过 capture_snapshot）');
+        }
+        // 坐标/尺寸必须是有限实数，且 w/h > 0。
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h) || !(w > 0) || !(h > 0)) {
+            throw new Error('x/y/w/h 必须是有限实数，且 w/h > 0');
+        }
+        // 逻辑矩形 → 内部目标坐标（中心点 + 半宽高）。
+        const t = this.logicalToWindow;
+        // 中心在内部目标里的位置。
+        const cxTarget = t.m00 * x + t.m01 * y + t.m02;
+        const cyTarget = t.m10 * x + t.m11 * y + t.m12;
+        // 尺寸按变换缩放（取绝对值，负缩放也按大小算）。
+        const hwTarget = Math.abs(t.m00) * w * 0.5;
+        const hhTarget = Math.abs(t.m11) * h * 0.5;
+        // 内部目标 → 输出的缩放（与 present 的 fitInto 一致）。
+        const scaleX = snap.w / this.target.w;
+        const scaleY = snap.h / this.target.h;
+        // 输出的四条边（y 向下）。
+        const left = cxTarget * scaleX - hwTarget * scaleX;
+        const right = cxTarget * scaleX + hwTarget * scaleX;
+        const top = cyTarget * scaleY - hhTarget * scaleY;
+        const bottom = cyTarget * scaleY + hhTarget * scaleY;
+        // 在 double 域先判界（与原生一致：不静默裁剪）。
+        if (!Number.isFinite(left) || !Number.isFinite(right) || !Number.isFinite(top) || !Number.isFinite(bottom)) {
+            throw new Error('取图矩形映射后不是有限值');
+        }
+        if (left < 0 || top < 0 || right > snap.w || bottom > snap.h) {
+            throw new Error(
+                `取图矩形越出快照（边缘 [${left.toFixed(2)}..${right.toFixed(2)}]x[${top.toFixed(2)}..${bottom.toFixed(2)}]，快照 ${snap.w}x${snap.h}）`,
+            );
+        }
+        // 取整（最近整数）。
+        const x0 = Math.round(left);
+        const x1 = Math.round(right);
+        const y0 = Math.round(top);
+        const y1 = Math.round(bottom);
+        // 取整后仍要防零宽/零高。
+        if (x1 <= x0 || y1 <= y0) {
+            throw new Error('取整后取图矩形为空（亚像素矩形无法取图）');
+        }
+        // 裁切。
+        const pxW = x1 - x0;
+        const pxH = y1 - y0;
+        const pixels = new Uint8Array(pxW * pxH * 4);
+        for (let row = 0; row < pxH; row++) {
+            // 源行（快照自上而下存储：snap 是 readPixels 的 framebuffer 空间，原点左下）。
+            // 【y 翻转】readPixels 给的是自下而上；图片 UV 是左上原点 ⇒ 这里翻成自上而下。
+            const srcRow = snap.h - 1 - (y0 + row);
+            // 拷贝一行。
+            const srcOff = (srcRow * snap.w + x0) * 4;
+            pixels.set(snap.data.subarray(srcOff, srcOff + pxW * 4), row * pxW * 4);
+        }
+        // 建图并登记（线性过滤）。
+        return this.loadImage(name, pxW, pxH, pixels, 'linear');
     }
 
     /// 查询图片；不存在（含失效句柄）返回 undefined。

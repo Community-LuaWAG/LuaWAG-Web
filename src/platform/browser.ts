@@ -47,6 +47,8 @@ export class BrowserPlatform {
         this.renderer = Renderer.create(canvas);
         // 注入引擎（让 draw API 能收集绘制）。
         engine.renderer = this.renderer;
+        // 字体图集页的图像后端就是渲染器（与原生“字体库接上渲染器”同一条）。
+        engine.fonts?.attach(this.renderer);
         // 创建 DOM 输入（喂给引擎的输入状态机）。
         this.domInput = new DomInput(engine.input, this.surface);
         // 把“相对鼠标”命令接到平台层（D58）。
