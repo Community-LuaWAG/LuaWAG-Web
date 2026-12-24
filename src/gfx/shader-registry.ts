@@ -141,6 +141,15 @@ export class ShaderRegistry<T, U> {
         return this.makeHandle(index, s);
     }
 
+    /// 是否还有可用槽位（空闲槽或未到容量）。
+    ///
+    /// 【为什么要有它】原生在“读文件 / 编译”之前先查容量（槽满 ⇒ L3），
+    ///   这样满槽时的错误是“槽满”而不是恰好一起发生的编译错误。
+    hasFreeSlot(): boolean {
+        // 有回收槽，或总槽数未达上限。
+        return this.free.length > 0 || this.slots.length < SHADER_SLOT_CAPACITY;
+    }
+
     /// 分配一个槽位（复用空闲槽优先，否则新开）。
     ///
     /// 【为什么不在这里检查容量】调用方要先编译成功再“提交”，

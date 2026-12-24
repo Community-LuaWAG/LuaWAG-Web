@@ -107,6 +107,21 @@ describe('ShaderRegistry', () => {
         expect(h2).not.toBe(h1);
     });
 
+    it('reports whether a slot is free before compiling', () => {
+        // 空表：有可用槽。
+        const reg = new ShaderRegistry<number, null>();
+        expect(reg.hasFreeSlot()).toBe(true);
+        // 填满容量。
+        for (let i = 0; i < SHADER_SLOT_CAPACITY; i++) {
+            reg.commit(reg.allocSlot(), `s${i}`, i, 'src', null);
+        }
+        // 满了。
+        expect(reg.hasFreeSlot()).toBe(false);
+        // 卸一个 ⇒ 又有可用槽（复用）。
+        reg.unloadByName('s0');
+        expect(reg.hasFreeSlot()).toBe(true);
+    });
+
     it('iterates active slots only', () => {
         // 两个槽，卸一个。
         const reg = new ShaderRegistry<number, null>();

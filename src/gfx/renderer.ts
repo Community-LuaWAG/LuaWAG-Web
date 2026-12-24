@@ -37,7 +37,7 @@ import {
 } from './shaders';
 import { DrawState, BLEND_FACTORS, BLEND_COUNT, TEX_ALPHA_COUNT, VERTEX_COLOR_COUNT, fogEquals, makeFog, shaderUvInvSize } from './draw-state';
 import type { FogState } from './draw-state';
-import { ShaderRegistry, RETIRED_SHADER_CAPACITY } from './shader-registry';
+import { ShaderRegistry, RETIRED_SHADER_CAPACITY, SHADER_SLOT_CAPACITY } from './shader-registry';
 import { framebufferBoxFor, fitInto } from '../space/rect';
 import { ImageRegistry } from '../image/image-registry';
 import type { FrameRect, ImageFilter } from '../image/image-registry';
@@ -1552,6 +1552,12 @@ export class Renderer {
     loadShader(name: string, source: string): number {
         // 同名覆盖：先卸载旧的（原生 unload → load 是同一个操作）。
         this.unloadShader(name);
+        // 槽满：先报“槽满”，不浪费一次编译（原生在编译前就查）。
+        if (!this.shaders.hasFreeSlot()) {
+            throw new Error(
+                `[L3] 着色器数量已达上限（${SHADER_SLOT_CAPACITY} 个活动槽）；请先卸载一个不再使用的着色器`,
+            );
+        }
         // 先编译成功再占槽位（失败不应该消耗槽位）。
         const program = this.compileCustomProgram(source, name);
         // 分配槽位（槽满会抛错）。
