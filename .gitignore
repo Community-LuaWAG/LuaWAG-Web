@@ -5,6 +5,8 @@ dist/
 # vendor 的 dist 要入库
 !third_party/wasmoon-lua5.1/dist/
 !third_party/stb-vorbis-wasm/dist/
+!third_party/stb-image-wasm/dist/
+!third_party/stb-truetype-wasm/dist/
 .vite/
 *.local
 
