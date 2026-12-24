@@ -1,18 +1,21 @@
 // =============================================================================
 //  src/api/draw.ts
 //
-//  wag.draw 绑定：draw_image / draw_vertices / draw_quad / emit_containers /
-//  load_shader / unload_shader / set_state / capture_snapshot。
+//  wag.draw 绑定：draw_image / draw_vertices / draw_quad / draw_glyphs /
+//  emit_containers / load_shader / unload_shader / set_state / get_state /
+//  reset_state / capture_snapshot。
 //
-//  【最小骨架范围】
-//    · draw_image / draw_vertices：已接（走渲染器的收集）
-//    · draw_quad：最小骨架先按 draw_vertices 的糖实现（四个点）
-//    · capture_snapshot：置快照请求（D45）
-//    · emit_containers / load_shader / unload_shader / set_state：先做空壳或最小实现
+//  【绘制状态（D76）】set_state 的键：blend / texture_alpha / vertex_color /
+//    fog / shader / shader_params；未知键一律 L3，不静默忽略。
+//    get_state 只返回已显式设置的维（原生如此）；reset_state 只清四维。
+//
+//  【自定义着色器（D78 / D79）】load_shader(name, path) 从 MEMFS 读片元文本，
+//    返回 { handle }（D8）；unload_shader(name) 是命令。
 //
 //  【形状】
 //    · 绘制命令无返回值（D10）；
-//    · 快照请求是命令。
+//    · 快照请求是命令；
+//    · load_shader 是“产生句柄”的查询类 ⇒ 返回记录表（D8）。
 // =============================================================================
 
 import type { ApiContext } from './context';
@@ -22,9 +25,34 @@ import {
     argString,
     luaFail,
     typeName,
+    pushTable,
     pushValue,
 } from '../lua/bind';
 import type { Vertex } from '../gfx/renderer';
+import {
+    BLEND_NAMES,
+    TEX_ALPHA_NAMES,
+    VERTEX_COLOR_NAMES,
+    blendCatalog,
+    texAlphaCatalog,
+    vertexColorCatalog,
+    parseBlendState,
+    parseTexAlpha,
+    parseVertexColor,
+} from '../gfx/draw-state';
+import type { FogState } from '../gfx/draw-state';
+
+/// 从 MEMFS 读一个文本文件（同步）；失败抛 Error。
+function readVirtualText(ctx: ApiContext, path: string): string {
+    // 取 wasmoon 暴露的 FS。
+    const fs = (ctx.lua.api.module as unknown as {
+        FS: { readFile(p: string): Uint8Array };
+    }).FS;
+    // 读取字节。
+    const bytes = fs.readFile(path);
+    // 按 UTF-8 解码（片元是文本；wasmoon 的 readFile 给的是 Uint8Array）。
+    return new TextDecoder('utf-8').decode(bytes);
+}
 
 /// 读一个顶点表（字段 x,y,z,u,v,color 都是数字）。
 function readVertex(ctx: ApiContext, tableIdx: number, index: number): Vertex {
@@ -258,30 +286,381 @@ export function installDrawApi(ctx: ApiContext): void {
                     if (c.visible === 0 || c.img === 0) {
                         return;
                     }
-                    // 收集四边形（带帧号；越界由渲染器报 L3）。
-                    eng.renderer?.drawContainerQuad(c.img, c.x, c.y, c.sx, c.sy, c.rot, c.layer, c.z, c.rgba, c.frame);
+                    // 收集四边形（带帧号与容器自己的三维绘制状态；R27）。
+                    eng.renderer?.drawContainerQuad(
+                        c.img,
+                        c.x,
+                        c.y,
+                        c.sx,
+                        c.sy,
+                        c.rot,
+                        c.layer,
+                        c.z,
+                        c.rgba,
+                        c.frame,
+                        c.blend,
+                        c.vcolor,
+                        c.texAlpha,
+                    );
                 });
             }
             // 命令：无返回值。
             return 0;
         },
-        // load_shader(name, path)：最小骨架先不实现（自定义着色器在后续）。
+        // load_shader(name, path) -> { handle }（D78 / D79 / D8）
         load_shader: () => {
-            // 返回 0（表示失败？不 —— 原版返回句柄；这里明确报错，避免静默）。
-            return luaFail(lc, '[L3] draw.load_shader 尚未在 Web 端实现');
+            // 两个必填字符串。
+            const name = argString(lc, 1);
+            const path = argString(lc, 2);
+            // 缺参数或类型不对：L3。
+            if (name === undefined || name === '') {
+                return luaFail(lc, '[L3] wag.draw.load_shader 的 name: 需要非空字符串');
+            }
+            if (path === undefined || path === '') {
+                return luaFail(lc, '[L3] wag.draw.load_shader 的 path: 需要非空字符串');
+            }
+            // 渲染器必须就绪（片元编译要 GL）。
+            if (eng.renderer === null) {
+                return luaFail(lc, '[L3] wag.draw.load_shader：渲染器尚未创建');
+            }
+            // 从 MEMFS 读片元文本（读不到 ⇒ L3）。
+            let source: string;
+            try {
+                source = readVirtualText(ctx, path);
+            } catch {
+                return luaFail(lc, `[L3] wag.draw.load_shader 的 ${name}（${path}）：文件不可读`);
+            }
+            // 编译并登记（失败 / 槽满 ⇒ L3）。
+            try {
+                const handle = eng.renderer.loadShader(name, source);
+                // 按 D8 返回记录表。
+                pushTable(lc, { handle });
+                return 1;
+            } catch (e) {
+                const msg = e instanceof Error ? e.message : String(e);
+                // 消息可能已带 [L3] 前缀；统一以 [L3] 开头。
+                return luaFail(lc, msg.startsWith('[L3]') ? msg : `[L3] wag.draw.load_shader 的 ${name}：${msg}`);
+            }
         },
-        // unload_shader(name)：空壳。
+        // unload_shader(name)：命令（幂等；帧末回收程序）
         unload_shader: () => {
-            // 静默跳过。
+            // 名字。
+            const name = argString(lc, 1);
+            // 类型不对：L3。
+            if (name === undefined || name === '') {
+                return luaFail(lc, '[L3] wag.draw.unload_shader 的 name: 需要非空字符串');
+            }
+            // 渲染器必须就绪。
+            if (eng.renderer === null) {
+                return luaFail(lc, '[L3] wag.draw.unload_shader：渲染器尚未创建');
+            }
+            // 卸载（退役队列满 ⇒ L3）。
+            try {
+                eng.renderer.unloadShader(name);
+            } catch (e) {
+                const msg = e instanceof Error ? e.message : String(e);
+                return luaFail(lc, msg.startsWith('[L3]') ? msg : `[L3] wag.draw.unload_shader 的 ${name}：${msg}`);
+            }
+            // 命令：无返回值。
             return 0;
         },
-        // set_state(table)：最小骨架先只接受空表。
+        // set_state(table)：六维绘制状态（D76）
         set_state: () => {
-            // 只接受表参数。
+            // 必须是表参数。
             if (lc.api.lua_type(lc.L, 1) !== 5) {
-                return luaFail(lc, '[L3] draw.set_state: 需要表');
+                return luaFail(lc, `[L3] wag.draw.set_state 的参数必须是表，got ${typeName(lc, 1)}`);
             }
-            // 静默跳过（状态在后续接）。
+            // 渲染器必须就绪（状态住在渲染器上）。
+            if (eng.renderer === null) {
+                return luaFail(lc, '[L3] wag.draw.set_state：渲染器尚未创建');
+            }
+            // 状态对象。
+            const st = eng.renderer.state;
+            // 用 lua_next 遍历表的键值。
+            lc.api.lua_pushnil(lc.L);
+            while (lc.api.lua_next(lc.L, 1) !== 0) {
+                // 键必须在栈顶下面一格；必须是字符串。
+                if (lc.api.lua_type(lc.L, -2) !== 4) {
+                    // 弹掉键值再报错。
+                    lc.api.lua_settop(lc.L, lc.api.lua_gettop(lc.L) - 2);
+                    return luaFail(lc, '[L3] wag.draw.set_state 的键必须是字符串');
+                }
+                // 读键名。
+                const key = lc.api.lua_tostring(lc.L, -2);
+                // 按维分派。
+                switch (key) {
+                    // blend：8 档名字（大小写敏感）。
+                    case 'blend': {
+                        // 必须是字符串。
+                        if (lc.api.lua_type(lc.L, -1) !== 4) {
+                            const tn = typeName(lc, -1);
+                            lc.api.lua_settop(lc.L, lc.api.lua_gettop(lc.L) - 2);
+                            return luaFail(lc, `[L3] wag.draw.set_state 的 blend 必须是字符串，got ${tn}（8 种：${blendCatalog()}）`);
+                        }
+                        // 取名字并解析。
+                        const name = lc.api.lua_tostring(lc.L, -1);
+                        const idx = parseBlendState(name);
+                        // 不认识：报错并列出合法值。
+                        if (idx === null) {
+                            lc.api.lua_settop(lc.L, lc.api.lua_gettop(lc.L) - 2);
+                            return luaFail(lc, `[L3] wag.draw.set_state 的 blend 不认识 ${name}；合法值（大小写敏感）：${blendCatalog()}`);
+                        }
+                        // 写入状态。
+                        st.setBlend(idx);
+                        break;
+                    }
+                    // texture_alpha：2 档名字。
+                    case 'texture_alpha': {
+                        // 必须是字符串。
+                        if (lc.api.lua_type(lc.L, -1) !== 4) {
+                            const tn = typeName(lc, -1);
+                            lc.api.lua_settop(lc.L, lc.api.lua_gettop(lc.L) - 2);
+                            return luaFail(lc, `[L3] wag.draw.set_state 的 texture_alpha 必须是字符串，got ${tn}（2 种：${texAlphaCatalog()}）`);
+                        }
+                        // 取名字并解析。
+                        const name = lc.api.lua_tostring(lc.L, -1);
+                        const idx = parseTexAlpha(name);
+                        // 不认识：报错。
+                        if (idx === null) {
+                            lc.api.lua_settop(lc.L, lc.api.lua_gettop(lc.L) - 2);
+                            return luaFail(lc, `[L3] wag.draw.set_state 的 texture_alpha 不认识 ${name}；合法值（大小写敏感）：${texAlphaCatalog()}`);
+                        }
+                        // 写入状态。
+                        st.setTexAlpha(idx);
+                        break;
+                    }
+                    // vertex_color：4 档名字。
+                    case 'vertex_color': {
+                        // 必须是字符串。
+                        if (lc.api.lua_type(lc.L, -1) !== 4) {
+                            const tn = typeName(lc, -1);
+                            lc.api.lua_settop(lc.L, lc.api.lua_gettop(lc.L) - 2);
+                            return luaFail(lc, `[L3] wag.draw.set_state 的 vertex_color 必须是字符串，got ${tn}（4 种：${vertexColorCatalog()}）`);
+                        }
+                        // 取名字并解析。
+                        const name = lc.api.lua_tostring(lc.L, -1);
+                        const idx = parseVertexColor(name);
+                        // 不认识：报错。
+                        if (idx === null) {
+                            lc.api.lua_settop(lc.L, lc.api.lua_gettop(lc.L) - 2);
+                            return luaFail(lc, `[L3] wag.draw.set_state 的 vertex_color 不认识 ${name}；合法值（大小写敏感）：${vertexColorCatalog()}`);
+                        }
+                        // 写入状态。
+                        st.setVertexColor(idx);
+                        break;
+                    }
+                    // shader：句柄或 0 / nil（0 或 nil = 回到内建变体）。
+                    case 'shader': {
+                        // 栈顶值的类型。
+                        const t = lc.api.lua_type(lc.L, -1);
+                        // nil：清除。
+                        //
+                        // 【注意】Lua 表里放不下 nil：`{ shader = nil }` 实际是空表，
+                        //   这个分支只在“表被别的方式改出 nil 槽位”时才可能到（防御）。
+                        //   脚本清状态请写 `shader = 0`。
+                        if (t === 0 || t === -1) {
+                            st.resetShader();
+                            break;
+                        }
+                        // 非数字：报错。
+                        if (t !== 3) {
+                            const tn = typeName(lc, -1);
+                            lc.api.lua_settop(lc.L, lc.api.lua_gettop(lc.L) - 2);
+                            return luaFail(lc, `[L3] wag.draw.set_state 的 shader 必须是句柄或 nil，got ${tn}`);
+                        }
+                        // 读句柄。
+                        const raw = lc.api.lua_tonumber(lc.L, -1);
+                        // 0：清除（回到内建变体）。
+                        if (raw === 0) {
+                            st.resetShader();
+                            break;
+                        }
+                        // 必须是非负整数（句柄在 Lua 里是 number）。
+                        if (!Number.isFinite(raw) || raw < 1 || raw > 4294967295 || Math.floor(raw) !== raw) {
+                            lc.api.lua_settop(lc.L, lc.api.lua_gettop(lc.L) - 2);
+                            return luaFail(lc, `[L3] wag.draw.set_state 的 shader 不是合法句柄（got shader=${raw}）；需要一个正整数句柄，或 0/nil 表示内建变体`);
+                        }
+                        // 必须仍有效（失效 ⇒ L3，绝不静默回退到内建变体）。
+                        if (!eng.renderer.isValidShaderHandle(raw)) {
+                            lc.api.lua_settop(lc.L, lc.api.lua_gettop(lc.L) - 2);
+                            return luaFail(lc, `[L3] wag.draw.set_state 的 shader 使用失效的着色器句柄（handle=${raw}）；需要一个仍有效的 load_shader 句柄（0/nil = 内建）`);
+                        }
+                        // 写入状态。
+                        st.setShader(raw);
+                        break;
+                    }
+                    // shader_params：4 个浮点的数组。
+                    case 'shader_params': {
+                        // 必须是表。
+                        if (lc.api.lua_type(lc.L, -1) !== 5) {
+                            const tn = typeName(lc, -1);
+                            lc.api.lua_settop(lc.L, lc.api.lua_gettop(lc.L) - 2);
+                            return luaFail(lc, `[L3] wag.draw.set_state 的 shader_params 必须是表，got ${tn}`);
+                        }
+                        // 读 1..4 四个元素（缺的或非数字的补 0，与原生一致）。
+                        const p: [number, number, number, number] = [0, 0, 0, 0];
+                        // 记表在栈上的绝对下标（-1 在 lua_rawgeti 之后会变）。
+                        const tblIdx = lc.api.lua_gettop(lc.L);
+                        for (let k = 1; k <= 4; k++) {
+                            lc.api.lua_rawgeti(lc.L, tblIdx, k);
+                            if (lc.api.lua_type(lc.L, -1) === 3) {
+                                p[k - 1] = lc.api.lua_tonumber(lc.L, -1);
+                            }
+                            lc.api.lua_settop(lc.L, lc.api.lua_gettop(lc.L) - 1);
+                        }
+                        // 写入状态。
+                        st.setShaderParams(p);
+                        break;
+                    }
+                    // fog：false 或 { color, near, far, strength }。
+                    case 'fog': {
+                        // 栈顶值的类型。
+                        const t = lc.api.lua_type(lc.L, -1);
+                        // 布尔：enabled 位。
+                        if (t === 1) {
+                            const on = lc.api.lua_toboolean(lc.L, -1) !== 0;
+                            // 开启：用当前值（若未设置过就是默认）；关闭：enabled=false。
+                            const cur = st.getFog();
+                            const f: FogState = { ...cur.value, enabled: on };
+                            st.setFog(f);
+                            break;
+                        }
+                        // 非表：报错。
+                        if (t !== 5) {
+                            const tn = typeName(lc, -1);
+                            lc.api.lua_settop(lc.L, lc.api.lua_gettop(lc.L) - 2);
+                            return luaFail(lc, `[L3] wag.draw.set_state 的 fog 必须是表或布尔，got ${tn}（表字段：color / near / far / strength）`);
+                        }
+                        // 表在栈上的绝对下标。
+                        const tblIdx = lc.api.lua_gettop(lc.L);
+                        // 从默认值起（缺省：黑、0、1000、1）。
+                        const f: FogState = { enabled: true, color: 0x000000, nearZ: 0, farZ: 1000, strength: 1 };
+                        // color（ARGB 整数，只用 RGB）。
+                        lc.api.lua_getfield(lc.L, tblIdx, 'color');
+                        if (lc.api.lua_type(lc.L, -1) === 3) {
+                            f.color = Math.trunc(lc.api.lua_tonumber(lc.L, -1)) >>> 0;
+                        }
+                        lc.api.lua_settop(lc.L, lc.api.lua_gettop(lc.L) - 1);
+                        // near。
+                        lc.api.lua_getfield(lc.L, tblIdx, 'near');
+                        if (lc.api.lua_type(lc.L, -1) === 3) {
+                            f.nearZ = lc.api.lua_tonumber(lc.L, -1);
+                        }
+                        lc.api.lua_settop(lc.L, lc.api.lua_gettop(lc.L) - 1);
+                        // far。
+                        lc.api.lua_getfield(lc.L, tblIdx, 'far');
+                        if (lc.api.lua_type(lc.L, -1) === 3) {
+                            f.farZ = lc.api.lua_tonumber(lc.L, -1);
+                        }
+                        lc.api.lua_settop(lc.L, lc.api.lua_gettop(lc.L) - 1);
+                        // strength。
+                        lc.api.lua_getfield(lc.L, tblIdx, 'strength');
+                        if (lc.api.lua_type(lc.L, -1) === 3) {
+                            f.strength = lc.api.lua_tonumber(lc.L, -1);
+                        }
+                        lc.api.lua_settop(lc.L, lc.api.lua_gettop(lc.L) - 1);
+                        // 写入状态。
+                        st.setFog(f);
+                        break;
+                    }
+                    // 未知键：报错并列出支持的键。
+                    default: {
+                        lc.api.lua_settop(lc.L, lc.api.lua_gettop(lc.L) - 2);
+                        return luaFail(
+                            lc,
+                            `[L3] wag.draw.set_state 不认识的键 ${key}；当前支持 blend（8 种：${blendCatalog()}）/ texture_alpha（2 种：${texAlphaCatalog()}）/ vertex_color（4 种：${vertexColorCatalog()}）/ fog（表或布尔）/ shader / shader_params`,
+                        );
+                    }
+                }
+                // 弹掉值，保留键给下一次 lua_next。
+                lc.api.lua_settop(lc.L, lc.api.lua_gettop(lc.L) - 1);
+            }
+            // 命令：无返回值。
+            return 0;
+        },
+        // get_state() -> { blend?, texture_alpha?, vertex_color?, fog? }（D81）
+        get_state: () => {
+            // 渲染器必须就绪。
+            if (eng.renderer === null) {
+                return luaFail(lc, '[L3] wag.draw.get_state：渲染器尚未创建');
+            }
+            // 取已设置维的描述（未设置的维不出现）。
+            const d = eng.renderer.state.describe();
+            // 新建表并逐字段写入（字段缺席即 nil，符合 D11）。
+            lc.api.lua_createtable(lc.L, 0, 4);
+            // blend。
+            if (d.blend !== undefined) {
+                lc.api.lua_pushstring(lc.L, d.blend);
+                lc.api.lua_setfield(lc.L, -2, 'blend');
+            }
+            // texture_alpha。
+            if (d.texture_alpha !== undefined) {
+                lc.api.lua_pushstring(lc.L, d.texture_alpha);
+                lc.api.lua_setfield(lc.L, -2, 'texture_alpha');
+            }
+            // vertex_color。
+            if (d.vertex_color !== undefined) {
+                lc.api.lua_pushstring(lc.L, d.vertex_color);
+                lc.api.lua_setfield(lc.L, -2, 'vertex_color');
+            }
+            // fog（仅启用时出现）。
+            if (d.fog !== undefined) {
+                pushTable(lc, {
+                    color: d.fog.color,
+                    near: d.fog.near,
+                    far: d.fog.far,
+                    strength: d.fog.strength,
+                });
+                lc.api.lua_setfield(lc.L, -2, 'fog');
+            }
+            // 返回一个值。
+            return 1;
+        },
+        // reset_state([name])：无参清四维；给名字只清那一维（D81）
+        reset_state: () => {
+            // 渲染器必须就绪。
+            if (eng.renderer === null) {
+                return luaFail(lc, '[L3] wag.draw.reset_state：渲染器尚未创建');
+            }
+            // 状态对象。
+            const st = eng.renderer.state;
+            // 有参数：必须是字符串或 nil。
+            const top = lc.api.lua_gettop(lc.L);
+            if (top >= 1) {
+                // 取类型。
+                const t = lc.api.lua_type(lc.L, 1);
+                // nil：等价无参。
+                if (t === 0 || t === -1) {
+                    st.resetAll();
+                    return 0;
+                }
+                // 非字符串：报错。
+                if (t !== 4) {
+                    return luaFail(lc, `[L3] wag.draw.reset_state 的参数必须是字符串或 nil，got ${typeName(lc, 1)}`);
+                }
+                // 取名字并分派。
+                const key = lc.api.lua_tostring(lc.L, 1);
+                switch (key) {
+                    case 'blend':
+                        st.resetBlend();
+                        return 0;
+                    case 'texture_alpha':
+                        st.resetTexAlpha();
+                        return 0;
+                    case 'vertex_color':
+                        st.resetVertexColor();
+                        return 0;
+                    case 'fog':
+                        st.resetFog();
+                        return 0;
+                    default:
+                        // shader 不在 reset_state 的名单里（原生如此；D81）。
+                        return luaFail(lc, `[L3] wag.draw.reset_state 不认识 ${key}；当前可清 blend / texture_alpha / vertex_color / fog`);
+                }
+            }
+            // 无参：清四维。
+            st.resetAll();
+            // 命令。
             return 0;
         },
         // capture_snapshot()：请求快照（D45）。

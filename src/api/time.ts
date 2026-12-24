@@ -10,12 +10,15 @@
 //  【get 返回什么】原生 `l_time_get` 返回的是**渲染器的逻辑时间帧**
 //    （由 `set_logic_frame` 每帧写入），不是循环帧号。两者在正常帧里同步
 //    推进；暂停帧里逻辑时间不推进、循环帧号也不推进。这里沿用“逻辑时间帧”。
+//  【游戏帧号（D82）】浏览器里有渲染器时，`get` 读渲染器的 `gameFrame()`
+//    （= 逻辑帧号 − 偏移）；`set(n)` 调渲染器 `setTimeFrame(n)` 改偏移。
+//    Node 测试没有渲染器时，退回模块内的逻辑帧号（行为不变）。
 // =============================================================================
 
 import type { ApiContext } from './context';
 import { installFunctions, argIsNone, argNumber, luaFail, typeName, pushTable } from '../lua/bind';
 
-/// 逻辑时间帧（由渲染器每帧写入；没有渲染器时用帧管线计数）。
+/// 逻辑时间帧（Node 测试与无渲染器时使用）。
 let logicFrame = 0;
 
 /// 设置逻辑时间帧（帧管线调用）。
@@ -57,8 +60,10 @@ export function installTimeApi(ctx: ApiContext): void {
         },
         // 查询当前逻辑时间帧（返回记录表）。
         get: () => {
+            // 有渲染器：读游戏帧号（D82）；否则读模块内的逻辑帧号。
+            const frame = ctx.engine.renderer !== null ? ctx.engine.renderer.gameFrame() : logicFrame;
             // 按 D8 返回 `{ frame = n }`。
-            pushTable(lc, { frame: logicFrame });
+            pushTable(lc, { frame });
             // 返回一个值（表）。
             return 1;
         },
@@ -70,8 +75,12 @@ export function installTimeApi(ctx: ApiContext): void {
             if (n === undefined) {
                 return luaFail(lc, `[L3] wag.time.set 的参数: 需要数字，got ${typeName(lc, 1)}`);
             }
-            // 取整后写入。
-            logicFrame = Math.trunc(n);
+            // 有渲染器：改“当前帧 = 游戏第 n 帧”的偏移（D82）；否则直接写模块变量。
+            if (ctx.engine.renderer !== null) {
+                ctx.engine.renderer.setTimeFrame(n);
+            } else {
+                logicFrame = Math.trunc(n);
+            }
             // 命令：无返回值。
             return 0;
         },
