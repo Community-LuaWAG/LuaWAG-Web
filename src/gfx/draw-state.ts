@@ -180,6 +180,44 @@ export function fogEquals(a: FogState, b: FogState): boolean {
     );
 }
 
+/// 自定义着色器模式下的 UV 归一化倒数（D80）。
+///
+/// 【算什么】取所有顶点 u/v 的包围盒，返回 { invW, invH } = 1 / 包围盒尺寸；
+///   尺寸为 0（或负）时取 1，避免除零。与原生 draw_vertices 里
+///   `du > 0 ? 1/du : 1` 的判据逐字一致。
+/// 【为什么抽出来】它是纯函数（只依赖顶点数组），可以在 Node 里直接测；
+///   渲染器只负责把它算好的值抄进绘制项。
+/// 【为什么不是 1/纹理尺寸】shader 模式的 v_uv 归一化到“这个四边形”，
+///   不是到纹理（D80）。内建变体才用 1/纹理尺寸。
+export function shaderUvInvSize(
+    verts: readonly { u: number; v: number }[],
+): { invW: number; invH: number } {
+    // 没有顶点：退化值（与“尺寸为 0”同一条）。
+    if (verts.length === 0) {
+        return { invW: 1, invH: 1 };
+    }
+    // 包围盒。
+    let minU = Infinity;
+    let minV = Infinity;
+    let maxU = -Infinity;
+    let maxV = -Infinity;
+    // 逐顶点扩展。
+    for (const v of verts) {
+        if (v.u < minU) minU = v.u;
+        if (v.v < minV) minV = v.v;
+        if (v.u > maxU) maxU = v.u;
+        if (v.v > maxV) maxV = v.v;
+    }
+    // 尺寸。
+    const du = maxU - minU;
+    const dv = maxV - minV;
+    // 尺寸 > 0 才取倒数（否则 1）。
+    return {
+        invW: du > 0 ? 1 / du : 1,
+        invH: dv > 0 ? 1 / dv : 1,
+    };
+}
+
 // -----------------------------------------------------------------------------
 //  状态容器
 // -----------------------------------------------------------------------------

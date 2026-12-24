@@ -25,6 +25,7 @@ import {
     parseBlendState,
     parseTexAlpha,
     parseVertexColor,
+    shaderUvInvSize,
     texAlphaCatalog,
     vertexColorCatalog,
 } from '../src/gfx/draw-state';
@@ -176,5 +177,45 @@ describe('DrawState fog', () => {
         // 打开后出现，且字段齐全。
         st.setFog({ enabled: true, color: 0x112233, nearZ: 0, farZ: 10, strength: 0.5 });
         expect(st.describe().fog).toEqual({ color: 0x112233, near: 0, far: 10, strength: 0.5 });
+    });
+});
+
+describe('shaderUvInvSize', () => {
+    it('uses the bounding box of the u/v values', () => {
+        // 四边形 UV 从 (10,20) 到 (10+256, 20+96)：归一化倒数是 1/256、1/96。
+        const inv = shaderUvInvSize([
+            { u: 10, v: 20 },
+            { u: 266, v: 20 },
+            { u: 266, v: 116 },
+            { u: 10, v: 116 },
+        ]);
+        expect(inv.invW).toBeCloseTo(1 / 256);
+        expect(inv.invH).toBeCloseTo(1 / 96);
+    });
+
+    it('is independent of the texture size', () => {
+        // 同一组 UV 在不同“纹理尺寸”下结果相同（函数根本不接收尺寸）。
+        const verts = [
+            { u: 0, v: 0 },
+            { u: 64, v: 0 },
+            { u: 64, v: 32 },
+        ];
+        const inv = shaderUvInvSize(verts);
+        expect(inv.invW).toBeCloseTo(1 / 64);
+        expect(inv.invH).toBeCloseTo(1 / 32);
+    });
+
+    it('falls back to 1 for degenerate input', () => {
+        // 没有顶点。
+        expect(shaderUvInvSize([])).toEqual({ invW: 1, invH: 1 });
+        // 只有一个点（宽高都为 0）。
+        expect(shaderUvInvSize([{ u: 5, v: 5 }])).toEqual({ invW: 1, invH: 1 });
+        // 只有一条竖线（宽 0）。
+        const inv = shaderUvInvSize([
+            { u: 5, v: 0 },
+            { u: 5, v: 10 },
+        ]);
+        expect(inv.invW).toBe(1);
+        expect(inv.invH).toBeCloseTo(1 / 10);
     });
 });

@@ -35,7 +35,7 @@ import {
     mainFragmentSource,
     migrateFragmentShader,
 } from './shaders';
-import { DrawState, BLEND_FACTORS, BLEND_COUNT, TEX_ALPHA_COUNT, VERTEX_COLOR_COUNT, fogEquals, makeFog } from './draw-state';
+import { DrawState, BLEND_FACTORS, BLEND_COUNT, TEX_ALPHA_COUNT, VERTEX_COLOR_COUNT, fogEquals, makeFog, shaderUvInvSize } from './draw-state';
 import type { FogState } from './draw-state';
 import { ShaderRegistry, RETIRED_SHADER_CAPACITY } from './shader-registry';
 import { framebufferBoxFor, fitInto } from '../space/rect';
@@ -809,22 +809,10 @@ export class Renderer {
         let invW = texW > 0 ? 1 / texW : 1;
         let invH = texH > 0 ? 1 / texH : 1;
         if (shaderMode) {
-            // 求 u/v 的包围盒。
-            let minU = Infinity;
-            let minV = Infinity;
-            let maxU = -Infinity;
-            let maxV = -Infinity;
-            for (const v of mapped) {
-                if (v.u < minU) minU = v.u;
-                if (v.v < minV) minV = v.v;
-                if (v.u > maxU) maxU = v.u;
-                if (v.v > maxV) maxV = v.v;
-            }
-            // 包围盒尺寸（为 0 时取 1，避免除零）。
-            const du = maxU - minU;
-            const dv = maxV - minV;
-            invW = du > 0 ? 1 / du : 1;
-            invH = dv > 0 ? 1 / dv : 1;
+            // 包围盒倒数（纯函数，见 draw-state.ts）。
+            const inv = shaderUvInvSize(mapped);
+            invW = inv.invW;
+            invH = inv.invH;
         }
         // 状态快照：生效值抄进绘制项（收集后再改状态不影响本帧）。
         const sp = this.state.getShaderParams();
@@ -1585,18 +1573,25 @@ export class Renderer {
     ///
     /// 【幂等】卸载不存在的东西不算错（与原生一致）。
     /// 【退役上限】单帧超过 128 个 ⇒ L3（不无限占 GPU 内存）。
+    /// 【失败时旧着色器仍在】容量检查必须在“从登记表摘掉”之前（原生也是先查
+    ///   退役队列再 push）；否则一次失败的 unload 会把旧着色器弄没，而调用方
+    ///   看到的是“卸载失败”—— 那是最难查的半生效状态。
     unloadShader(name: string): void {
-        // 卸载并拿旧程序。
-        const program = this.shaders.unloadByName(name);
-        // 没有：幂等返回。
-        if (program === null) {
+        // 先看名字是否真的存在（不存在 = 幂等返回，不查退役上限）。
+        if (this.shaders.lookup(name) === null) {
             return;
         }
-        // 退役队列上限检查。
+        // 退役队列上限检查（在摘掉旧着色器之前）。
         if (this.retiredShaders.length >= RETIRED_SHADER_CAPACITY) {
             throw new Error(
                 `[L3] 本帧退役的自定义着色器已达上限（${RETIRED_SHADER_CAPACITY} 个）；本帧少卸载一些（它们要活到帧末）`,
             );
+        }
+        // 卸载并拿旧程序。
+        const program = this.shaders.unloadByName(name);
+        // 理论上必有（上面查过名字）；防御性判空。
+        if (program === null) {
+            return;
         }
         // 入退役队列（帧末删除）。
         this.retiredShaders.push(program);
