@@ -4,8 +4,13 @@ node_modules/
 dist/
 # vendor 的 dist 要入库
 !third_party/wasmoon-lua5.1/dist/
+!third_party/stb-vorbis-wasm/dist/
 .vite/
 *.local
+
+# 本地构建中间产物（emcc 编译目录、临时探测脚本）
+build/
+.tmp/
 
 # 构建产物与缓存
 coverage/
