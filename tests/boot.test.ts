@@ -94,6 +94,22 @@ describe('boot', () => {
             expect(result.lua.lua.doStringSync('return type(wag.input.mouse_pos().x)')).toBe('number');
             // 手柄列表返回 { devices } 且是 1 基数组（D9）。
             expect(result.lua.lua.doStringSync('return type(wag.input.gamepad_devices().devices)')).toBe('table');
+            // image / font 原语已接。
+            expect(result.lua.lua.doStringSync('return type(wag.image)')).toBe('table');
+            expect(result.lua.lua.doStringSync('return type(wag.font)')).toBe('table');
+            // draw 的 draw_glyphs 已接。
+            expect(result.lua.lua.doStringSync('return type(wag.draw.draw_glyphs)')).toBe('function');
+            // lookup 的形状：未找到时字段为 nil（D11）。
+            expect(result.lua.lua.doStringSync('return wag.image.lookup("nope").handle == nil')).toBe(true);
+            // WagLib 的字体/图集库能装载（之前因缺 wag.image / wag.font 而失败）。
+            for (const m of ['Lumi.Basic.atlas', 'Lumi.Basic.font', 'Lumi.Basic.text']) {
+                const r = result.lua.lua.doStringSync(
+                    `local ok, err = pcall(require, ${JSON.stringify(m)}); if not ok then return tostring(err) end; return "ok"`,
+                );
+                expect(r).toBe('ok');
+            }
+            // 日志里仍然没有模块装载失败。
+            expect(result.engine.log.toText()).not.toContain('模块装载失败');
         } finally {
             // 关闭状态。
             result.lua.close();
