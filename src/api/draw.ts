@@ -26,13 +26,9 @@ import {
     luaFail,
     typeName,
     pushTable,
-    pushValue,
 } from '../lua/bind';
 import type { Vertex } from '../gfx/renderer';
 import {
-    BLEND_NAMES,
-    TEX_ALPHA_NAMES,
-    VERTEX_COLOR_NAMES,
     blendCatalog,
     texAlphaCatalog,
     vertexColorCatalog,
@@ -675,7 +671,6 @@ export function installDrawApi(ctx: ApiContext): void {
     });
     // 把 draw 表挂到 wag 下。
     lc.api.lua_setfield(lc.L, -2, 'draw');
-    // 说明：argString/pushValue 预留。
+    // 说明：argString 已用于 load_shader / unload_shader；其余导入都已使用。
     void argString;
-    void pushValue;
 }

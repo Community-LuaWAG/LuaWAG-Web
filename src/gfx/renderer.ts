@@ -38,7 +38,6 @@ import {
 import { DrawState, BLEND_FACTORS, BLEND_COUNT, TEX_ALPHA_COUNT, VERTEX_COLOR_COUNT, fogEquals, makeFog } from './draw-state';
 import type { FogState } from './draw-state';
 import { ShaderRegistry, RETIRED_SHADER_CAPACITY } from './shader-registry';
-import type { ShaderSlot } from './shader-registry';
 import { framebufferBoxFor, fitInto } from '../space/rect';
 import { ImageRegistry } from '../image/image-registry';
 import type { FrameRect, ImageFilter } from '../image/image-registry';
@@ -1603,30 +1602,9 @@ export class Renderer {
         this.retiredShaders.push(program);
     }
 
-    /// 按名卸载（不抛错版：供内部覆盖路径用）。
-    ///
-    /// 【为什么还要一个】loadShader 的“同名覆盖”要能容忍退役队列满的情况吗？
-    ///   不 —— 原生同样会报错。所以这里只是把逻辑收在一处，不做吞错。
-    unloadShaderQuiet(name: string): void {
-        // 直接走同一条路。
-        this.unloadShader(name);
-    }
-
     /// 自定义着色器是否有效（给 set_state 的跨边界校验用）。
     isValidShaderHandle(handle: number): boolean {
         // 查登记表。
         return this.shaders.isValid(handle);
-    }
-
-    /// 当前活动着色器数（诊断用）。
-    shaderCount(): number {
-        // 查登记表。
-        return this.shaders.count();
-    }
-
-    /// 按名查着色器句柄（不存在返回 null）。
-    lookupShader(name: string): number | null {
-        // 查登记表。
-        return this.shaders.lookup(name);
     }
 }
