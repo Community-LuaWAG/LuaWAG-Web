@@ -39,14 +39,37 @@ const RAW_CONTENT = import.meta.glob(['../content/**/*.lua', '../Projects/**/*.l
     eager: true,
 }) as Record<string, string>;
 
-/// 用 raw 内容表提供文件。
+/// 构建期把 content/ 与 Projects/ 下的音频素材打成二进制 URL。
+///
+/// 【为什么单独一张表】`?raw` 只能按文本导入；音频（.wav / .ogg）是二进制，
+///   模型 A（D16）挂的是文件字节，不能按 UTF-8 读。
+/// 【怎么读】用 `?url` 拿到资源 URL，运行时 fetch 成 ArrayBuffer。
+const AUDIO_ASSETS = import.meta.glob(['../content/**/*.wav', '../content/**/*.ogg', '../Projects/**/*.wav', '../Projects/**/*.ogg'], {
+    query: '?url',
+    import: 'default',
+    eager: true,
+}) as Record<string, string>;
+
+/// 用 raw 内容表与音频资源表提供文件。
 function bundleContentProvider(): ContentProvider {
     // 返回提供者。
     return {
-        async read(source: string): Promise<string> {
+        async read(source: string): Promise<string | Uint8Array> {
             // 拼出 glob 的键。
             const key = `../${source}`;
-            // 取内容；没有就报错。
+            // 音频素材：fetch 成字节。
+            const audioUrl = AUDIO_ASSETS[key];
+            if (audioUrl !== undefined) {
+                // 取二进制。
+                const resp = await fetch(audioUrl);
+                // 失败报错。
+                if (!resp.ok) {
+                    throw new Error(`[boot] 读取音频失败：${source}（${resp.status}）`);
+                }
+                // 返回字节。
+                return new Uint8Array(await resp.arrayBuffer());
+            }
+            // 文本内容：取字符串。
             const text = RAW_CONTENT[key];
             if (text === undefined) {
                 throw new Error(`[boot] 找不到内容文件：${source}`);

@@ -42,10 +42,12 @@ export const INSTALL_ROOT = '/game';
 
 /// 内容提供者：把仓库里的路径变成文件内容。
 ///
-/// 【为什么注入】Node 测试用 fs 读，浏览器用构建期 raw 导入；boot 不关心来源。
+/// 【为什么注入】Node 测试用 fs 读，浏览器用构建期导入；boot 不关心来源。
+/// 【为什么允许二进制】模型 A（D16）挂的是文件字节，不解码；音频素材
+///   （.wav / .ogg）是二进制，不能按文本读。
 export interface ContentProvider {
     /// 取一个文件的内容（相对仓库根的路径，例如 `content/Luminosa/WagLib/init.lua`）。
-    read(sourcePath: string): Promise<string>;
+    read(sourcePath: string): Promise<string | Uint8Array>;
 }
 
 /// 启动结果。
@@ -76,9 +78,9 @@ export async function boot(wasmUri: string, provider: ContentProvider, oggModule
     const api = makeApiContext(lua, engine);
     // 4) 把内容字节挂进 MEMFS（模型 A：只挂字节，不解码）。
     for (const entry of PRELOAD_ENTRIES) {
-        // 读内容（文本）。
+        // 读内容（文本或二进制）。
         const content = await provider.read(entry.source);
-        // 挂到虚拟根下。
+        // 挂到虚拟根下（mountFile 同时接受字符串与 ArrayBufferView）。
         lua.mountFile(`${INSTALL_ROOT}/${entry.virtual}`, content);
     }
     // 5) 在全局 wag 表上注册所有 API。
