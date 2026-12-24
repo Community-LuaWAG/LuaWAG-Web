@@ -78,6 +78,14 @@ describe('boot', () => {
             expect(result.engine.state.frameLoopWasRequested()).toBe(true);
             // container 原语已接。
             expect(result.lua.lua.doStringSync('return type(wag.container)')).toBe('table');
+            // audio 原语已接，且 WagLib.audio 能装载（之前因缺 wag.audio 而失败）。
+            expect(result.lua.lua.doStringSync('return type(wag.audio)')).toBe('table');
+            const audio = result.lua.lua.doStringSync(
+                'local ok, err = pcall(require, "WagLib.audio"); if not ok then return tostring(err) end; return "ok"',
+            );
+            expect(audio).toBe('ok');
+            // 日志里不应再有模块装载失败。
+            expect(result.engine.log.toText()).not.toContain('模块装载失败');
         } finally {
             // 关闭状态。
             result.lua.close();
