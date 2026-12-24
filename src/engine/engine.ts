@@ -24,6 +24,9 @@ import { ContainerPoolSet } from '../container/pool';
 import { AudioSystem } from '../audio/audio';
 import type { OggDecoder } from '../audio/ogg';
 import type { Renderer } from '../gfx/renderer';
+import type { ImageDecoder } from '../image/image-decoder';
+import type { FontDecoder } from '../text/font-decoder';
+import { FontLibrary } from '../text/font';
 
 /// 呈现方式：letterbox 或 stretch。
 export type PresentMode = 'letterbox' | 'stretch';
@@ -52,6 +55,10 @@ export class Engine {
     public readonly audio = new AudioSystem();
     /// OGG 解码器（启动时若提供了 oggModuleUrl 就注入；否则 null）。
     public ogg: OggDecoder | null = null;
+    /// 图片解码器（启动时若提供了 imageModuleUrl 就注入；否则 null）。
+    public imageDecoder: ImageDecoder | null = null;
+    /// 字体库（启动时若提供了 fontModuleUrl 就注入；否则 null）。
+    public fonts: FontLibrary | null = null;
     /// 渲染器（浏览器里才注入；Node 测试为 undefined）。
     public renderer: Renderer | null = null;
     /// 容器分派器在 Lua registry 里的引用（null = 未安装）。

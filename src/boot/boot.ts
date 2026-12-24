@@ -35,7 +35,12 @@ import { installRngApi } from '../api/rng';
 import { installContainerApi } from '../api/container';
 import { installCollideApi } from '../api/collide';
 import { installAudioApi } from '../api/audio';
+import { installImageApi } from '../api/image';
+import { installFontApi } from '../api/font';
 import { OggDecoder } from '../audio/ogg';
+import { ImageDecoder } from '../image/image-decoder';
+import { FontDecoder } from '../text/font-decoder';
+import { FontLibrary } from '../text/font';
 import { openWag } from '../lua/bind';
 
 /// 虚拟安装根。
@@ -61,19 +66,41 @@ export interface BootResult {
     api: ApiContext;
 }
 
+/// 同步解码器的模块地址（全部可选；不给则对应资源加载报 L3）。
+///
+/// 【为什么合成一个对象】三类解码器都是“启动时 await、此后同步”的同一种
+///   形态（D69）；分开传位置参数会让调用点变成一长串 undefined。
+export interface BootDecoders {
+    /// OGG 解码器模块地址（stb_vorbis）。
+    ogg?: string;
+    /// 图片解码器模块地址（stb_image）。
+    image?: string;
+    /// 字体栅格化模块地址（stb_truetype）。
+    font?: string;
+}
+
 /// 启动引擎：建状态、装 API、挂内容、跑引导脚本。
 ///
 /// @param wasmUri liblua5.1.wasm 的地址
 /// @param provider 内容提供者
-/// @param oggModuleUrl OGG 解码器模块的地址（可选；不给则 .ogg 加载报 L3）
-export async function boot(wasmUri: string, provider: ContentProvider, oggModuleUrl?: string): Promise<BootResult> {
+/// @param decoders 同步解码器的模块地址（可选）
+export async function boot(wasmUri: string, provider: ContentProvider, decoders?: BootDecoders): Promise<BootResult> {
     // 1) 创建 Lua 状态（已装标准库、封堵、钩子槽）。
     const lua = await LuaState.create(wasmUri);
     // 2) 创建引擎门面。
     const engine = new Engine();
-    // 2.5) 有解码器地址就异步初始化 OGG 解码器（D12：异步只发生在 JS 编排层）。
-    if (oggModuleUrl !== undefined) {
-        engine.ogg = await OggDecoder.create(oggModuleUrl);
+    // 2.5) 有解码器地址就异步初始化（D12：异步只发生在 JS 编排层）。
+    if (decoders?.ogg !== undefined) {
+        engine.ogg = await OggDecoder.create(decoders.ogg);
+    }
+    // 2.6) 图片解码器。
+    if (decoders?.image !== undefined) {
+        engine.imageDecoder = await ImageDecoder.create(decoders.image);
+    }
+    // 2.7) 字体库（栅格化器 + 图集页后端）。
+    if (decoders?.font !== undefined) {
+        const fontDecoder = await FontDecoder.create(decoders.font);
+        engine.fonts = new FontLibrary(fontDecoder);
     }
     // 3) 构造绑定上下文。
     const api = makeApiContext(lua, engine);
@@ -100,6 +127,8 @@ export async function boot(wasmUri: string, provider: ContentProvider, oggModule
     installContainerApi(api);
     installCollideApi(api);
     installAudioApi(api);
+    installImageApi(api);
+    installFontApi(api);
     // 弹掉 wag 表（openWag 留了一张在栈顶）。
     api.luaCtx.api.lua_settop(api.luaCtx.L, api.luaCtx.api.lua_gettop(api.luaCtx.L) - 1);
     // 6) 发布 install_root。
