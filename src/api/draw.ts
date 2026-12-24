@@ -143,26 +143,96 @@ export function installDrawApi(ctx: ApiContext): void {
             // 命令。
             return 0;
         },
-        // draw_quad(x, y, w, h, layer, z, color) —— 最小骨架：四角矩形。
+        // draw_quad(image, layer, z, x1, y1, z1, ... x4, y4, z4)
+        // 恰好 12 个数字：四个任意点 + 整张图的 UV。
         draw_quad: () => {
             // 相位守卫。
             if (!eng.renderer?.drawsAllowed()) {
                 return luaFail(lc, '[L3] draw_quad 在渲染相位之外被调用');
             }
-            // 七个数字参数。
-            const x = argNumber(lc, 1);
-            const y = argNumber(lc, 2);
-            const w = argNumber(lc, 3);
-            const h = argNumber(lc, 4);
-            const layer = argNumber(lc, 5);
-            const z = argNumber(lc, 6);
-            const color = argNumber(lc, 7);
-            if (x === undefined || y === undefined || w === undefined || h === undefined || layer === undefined || z === undefined || color === undefined) {
-                return luaFail(lc, '[L3] draw_quad 的参数必须是数字');
+            // 前三个参数：图片句柄 / 层 / z。
+            const image = argNumber(lc, 1);
+            const layer = argNumber(lc, 2);
+            const z = argNumber(lc, 3);
+            if (image === undefined || layer === undefined || z === undefined) {
+                return luaFail(lc, '[L3] draw_quad 的前三个参数必须是数字');
             }
-            // 用 drawImage 的等价路径（白纹理，整块颜色）。
-            // 注：原版 draw_quad 的四角颜色各不同；最小骨架先用统一颜色。
-            eng.renderer?.drawImage(0, Math.trunc(layer), z, x, y, w, h);
+            // 剩余参数必须恰好 12 个。
+            const top = lc.api.lua_gettop(lc.L);
+            if (top - 3 !== 12) {
+                return luaFail(lc, `[L3] draw_quad 需要 12 个数字（x1,y1,z1 … x4,y4,z4），got ${top - 3} 个参数`);
+            }
+            // 读十二个数字。
+            const pts: number[] = [];
+            for (let k = 0; k < 12; k++) {
+                const v = argNumber(lc, 4 + k);
+                if (v === undefined) {
+                    return luaFail(lc, `[L3] draw_quad 的第 ${k + 1} 个数必须是数字`);
+                }
+                pts.push(v);
+            }
+            // 交给渲染器收集（内部查图片有效性）。
+            try {
+                eng.renderer?.drawQuad(image, Math.trunc(layer), z, pts);
+            } catch (e) {
+                // 失效句柄等：转成 Lua 错误（L3）。
+                return luaFail(lc, e instanceof Error ? e.message : String(e));
+            }
+            // 命令。
+            return 0;
+        },
+        // draw_glyphs(image, layer, z, flat)
+        // 每图元 9 个数：x, y, w, h, u, v, uw, uh, color。
+        draw_glyphs: () => {
+            // 相位守卫。
+            if (!eng.renderer?.drawsAllowed()) {
+                return luaFail(lc, '[L3] draw_glyphs 在渲染相位之外被调用');
+            }
+            // 前三个参数。
+            const image = argNumber(lc, 1);
+            const layer = argNumber(lc, 2);
+            const z = argNumber(lc, 3);
+            if (image === undefined || layer === undefined || z === undefined) {
+                return luaFail(lc, '[L3] draw_glyphs 的前三个参数必须是数字');
+            }
+            // 第四个参数必须是数组表。
+            if (lc.api.lua_type(lc.L, 4) !== 5) {
+                return luaFail(lc, `[L3] draw_glyphs 的第 4 个参数必须是数组，got ${typeName(lc, 4)}`);
+            }
+            // 数组长度。
+            const n = lc.api.lua_objlen(lc.L, 4);
+            // 长度必须是 9 的倍数（空数组合法：什么都不画）。
+            if (n % 9 !== 0) {
+                return luaFail(lc, `[L3] draw_glyphs 的数组长度必须是 9 的倍数（每图元 x,y,w,h,u,v,uw,uh,color），got ${n}`);
+            }
+            // 逐个读出。
+            const flat: number[] = [];
+            for (let i = 1; i <= n; i++) {
+                // 取第 i 个元素。
+                lc.api.lua_rawgeti(lc.L, 4, i);
+                // 必须是数字。
+                if (lc.api.lua_type(lc.L, -1) !== 3) {
+                    const tn = lc.api.lua_typename(lc.L, lc.api.lua_type(lc.L, -1));
+                    lc.api.lua_settop(lc.L, lc.api.lua_gettop(lc.L) - 1);
+                    return luaFail(lc, `[L3] draw_glyphs 的第 ${i} 个数必须是数字，got ${tn}`);
+                }
+                // 读数字并弹掉。
+                const v = lc.api.lua_tonumber(lc.L, -1);
+                lc.api.lua_settop(lc.L, lc.api.lua_gettop(lc.L) - 1);
+                // 每 9 个的最后一个 = 颜色（0xAARRGGBB），必须落在 uint32 范围。
+                if (i % 9 === 0 && !(v >= 0 && v <= 4294967295)) {
+                    return luaFail(lc, `[L3] draw_glyphs 的第 ${i / 9} 个图元的 color 超出 ARGB 范围 [0, 4294967295]，got ${v}`);
+                }
+                // 收集。
+                flat.push(v);
+            }
+            // 交给渲染器收集。
+            try {
+                eng.renderer?.drawGlyphs(image, Math.trunc(layer), z, flat);
+            } catch (e) {
+                // 失效句柄 / 长度问题：转成 Lua 错误（L3）。
+                return luaFail(lc, e instanceof Error ? e.message : String(e));
+            }
             // 命令。
             return 0;
         },
@@ -188,8 +258,8 @@ export function installDrawApi(ctx: ApiContext): void {
                     if (c.visible === 0 || c.img === 0) {
                         return;
                     }
-                    // 收集四边形。
-                    eng.renderer?.drawContainerQuad(c.img, c.x, c.y, c.sx, c.sy, c.rot, c.layer, c.z, c.rgba);
+                    // 收集四边形（带帧号；越界由渲染器报 L3）。
+                    eng.renderer?.drawContainerQuad(c.img, c.x, c.y, c.sx, c.sy, c.rot, c.layer, c.z, c.rgba, c.frame);
                 });
             }
             // 命令：无返回值。

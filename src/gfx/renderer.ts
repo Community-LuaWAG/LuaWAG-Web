@@ -32,6 +32,8 @@ import {
     mainFragmentSource,
 } from './shaders';
 import { framebufferBoxFor, fitInto } from '../space/rect';
+import { ImageRegistry } from '../image/image-registry';
+import type { FrameRect, ImageFilter } from '../image/image-registry';
 
 // -----------------------------------------------------------------------------
 //  常量
@@ -100,9 +102,7 @@ export interface ImageResource {
     w: number;
     /// 高（像素）。
     h: number;
-}
-
-// -----------------------------------------------------------------------------
+}// -----------------------------------------------------------------------------
 //  渲染器
 // -----------------------------------------------------------------------------
 
@@ -120,10 +120,8 @@ export class Renderer {
     private presentVao: WebGLVertexArrayObject | null;
     /// 白色纹理（image=0 用）。
     private whiteTex: WebGLTexture;
-    /// 图片表：句柄 → 资源。
-    private images = new Map<number, ImageResource>();
-    /// 下一个图片句柄。
-    private nextImageHandle = 1;
+    /// 图片注册表：句柄编码、名字表、帧表、锚点、过滤方式。
+    private images = new ImageRegistry<WebGLTexture>();
     /// 本帧收集的绘制项。
     private items: DrawItem[] = [];
     /// 收集序号。
@@ -325,35 +323,137 @@ export class Renderer {
     //  图片
     // -------------------------------------------------------------------------
 
-    /// 用 RGBA8 像素数据创建一张图片，返回句柄。
-    createImageFromPixels(width: number, height: number, pixels: Uint8Array): number {
-        // 创建纹理（线性过滤）。
-        const tex = createTexture(this.gl, width, height, this.gl.LINEAR, pixels);
-        // 分配句柄。
-        const handle = this.nextImageHandle++;
-        // 登记。
-        this.images.set(handle, { tex, w: width, h: height });
-        // 返回。
-        return handle;
+    /// 用 RGBA8 像素数据创建一张无名字的图片（字体图集页用），返回句柄。
+    ///
+    /// 【为什么保留这个入口】字体图集页在原生里也是走 `create_image_from_rgba`
+    ///   建的无名字图片（名字是保留名 `__font:...`）。这里的句柄编码与
+    ///   `loadImage` 完全一致，都是 `ImageRegistry` 发的。
+    createImageFromPixels(width: number, height: number, pixels: Uint8Array, filter: ImageFilter = 'linear'): number {
+        // 创建纹理。
+        const tex = createTexture(this.gl, width, height, filter === 'nearest' ? this.gl.NEAREST : this.gl.LINEAR, pixels);
+        // 分配槽位并提交（保留名为空串：不进名字表）。
+        const slot = this.images.allocSlot();
+        return this.images.commit(slot, '', width, height, tex, filter);
     }
 
-    /// 查询图片；不存在返回 undefined。
-    getImage(handle: number): ImageResource | undefined {
-        // 查表。
-        return this.images.get(handle);
-    }
-
-    /// 按名字查询图片（最小骨架先按句柄；名字表在后续接）。
-    unloadImage(handle: number): void {
-        // 取出资源。
-        const img = this.images.get(handle);
-        // 不存在：忽略。
-        if (img === undefined) {
-            return;
+    /// 把一张已解码的图片登记为带名字的图片，返回句柄。
+    ///
+    /// 【过滤】文件图片默认最近邻（像素风/锐利，与原生一致）。
+    loadImage(name: string, width: number, height: number, pixels: Uint8Array, filter: ImageFilter = 'nearest'): number {
+        // 同名覆盖：先卸载旧的（代数 +1，旧句柄立即失效）。
+        const old = this.images.unloadByName(name);
+        // 删掉旧纹理。
+        if (old !== null) {
+            this.gl.deleteTexture(old);
         }
-        // 删纹理并从表里移除。
-        this.gl.deleteTexture(img.tex);
-        this.images.delete(handle);
+        // 创建新纹理（过滤按参数）。
+        const tex = createTexture(this.gl, width, height, filter === 'nearest' ? this.gl.NEAREST : this.gl.LINEAR, pixels);
+        // 分配槽位。
+        const slot = this.images.allocSlot();
+        // 提交。
+        return this.images.commit(slot, name, width, height, tex, filter);
+    }
+
+    /// 查询图片；不存在（含失效句柄）返回 undefined。
+    getImage(handle: number): ImageResource | undefined {
+        // 解析句柄。
+        const s = this.images.resolve(handle);
+        // 失效或没有纹理：不存在。
+        if (s === null || s.tex === null) {
+            return undefined;
+        }
+        // 组装资源视图。
+        return { tex: s.tex, w: s.w, h: s.h };
+    }
+
+    /// 按名查询句柄；不存在返回 null。
+    lookupImage(name: string): number | null {
+        // 查注册表。
+        return this.images.lookup(name);
+    }
+
+    /// 按名卸载图片（幂等）。
+    unloadImageByName(name: string): void {
+        // 卸载并拿到旧纹理。
+        const old = this.images.unloadByName(name);
+        // 删纹理。
+        if (old !== null) {
+            this.gl.deleteTexture(old);
+        }
+    }
+
+    /// 按句柄卸载图片（幂等）。
+    unloadImage(handle: number): void {
+        // 卸载并拿到旧纹理。
+        const old = this.images.unloadHandle(handle);
+        // 删纹理。
+        if (old !== null) {
+            this.gl.deleteTexture(old);
+        }
+    }
+
+    /// 取图片尺寸；失效句柄返回 null。
+    imageSize(handle: number): { w: number; h: number } | null {
+        // 查注册表。
+        return this.images.size(handle);
+    }
+
+    /// 给图片挂帧表（边界校验在注册表里）。
+    defineImageFrames(handle: number, rects: FrameRect[]): void {
+        // 转给注册表。
+        this.images.defineFrames(handle, rects);
+    }
+
+    /// 帧数：失效句柄返回 0；普通图片 = 1。
+    imageFrameCount(handle: number): number {
+        // 查注册表。
+        return this.images.frameCount(handle);
+    }
+
+    /// 取某一帧的矩形；失效或越界返回 null。
+    imageFrameRect(handle: number, frame: number): FrameRect | null {
+        // 查注册表。
+        return this.images.frameRect(handle, frame);
+    }
+
+    /// 设锚点。
+    setImageAnchor(handle: number, ax: number, ay: number): void {
+        // 转给注册表。
+        this.images.setAnchor(handle, ax, ay);
+    }
+
+    /// 查锚点；失效句柄返回 null。
+    imageAnchor(handle: number): { ax: number; ay: number } | null {
+        // 查注册表。
+        return this.images.anchor(handle);
+    }
+
+    /// 句柄是否是保留图片（字体图集页）。
+    isReservedImageHandle(handle: number): boolean {
+        // 查注册表。
+        return this.images.isReservedHandle(handle);
+    }
+
+    /// 更新图片的一个矩形区域（字体图集页增量上传用）。
+    ///
+    /// 【返回】false = 句柄失效或越界（调用方按原生一样报内部错误）。
+    updateImageRegion(handle: number, x: number, y: number, w: number, h: number, rgba: Uint8Array): boolean {
+        // 取资源。
+        const s = this.images.resolve(handle);
+        // 失效 / 没有纹理 / 尺寸非正 / 越界：失败。
+        if (s === null || s.tex === null || !(w > 0) || !(h > 0)) {
+            return false;
+        }
+        if (x < 0 || y < 0 || x + w > s.w || y + h > s.h) {
+            return false;
+        }
+        // 绑定纹理并做 texSubImage2D。
+        const gl = this.gl;
+        gl.bindTexture(gl.TEXTURE_2D, s.tex);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, h, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        // 成功。
+        return true;
     }
 
     // -------------------------------------------------------------------------
@@ -396,9 +496,9 @@ export class Renderer {
         src?: { u: number; v: number; w: number; h: number },
     ): void {
         // 查图片尺寸（image=0 时 1×1）。
-        const img = image === 0 ? undefined : this.images.get(image);
+        const img = image === 0 ? undefined : this.images.resolve(image);
         // 图片不存在：L3（由调用方转；这里直接抛）。
-        if (image !== 0 && img === undefined) {
+        if (image !== 0 && img === null) {
             throw new Error(`[L3] draw_image: 图片句柄 ${image} 不存在`);
         }
         // 源矩形：给了就用，否则整张图。
@@ -406,24 +506,133 @@ export class Renderer {
         const sv = src?.v ?? 0;
         const sw = src?.w ?? img?.w ?? 1;
         const sh = src?.h ?? img?.h ?? 1;
-        // 目标矩形：四个角先按逻辑坐标算，再映射到目标窗口坐标。
-        // 逻辑坐标 y 向上：左下 (x0,y0)、右下 (x1,y0)、右上 (x1,y1)、左上 (x0,y1)。
-        const x0 = x;
-        const x1 = x + w;
-        const y0 = y;
-        const y1 = y + h;
-        // 四个角映射到目标窗口坐标（与原生一致：收集时变换）。
-        const w0 = this.toWindow(x0, y0);
-        const w1 = this.toWindow(x1, y0);
-        const w2 = this.toWindow(x1, y1);
-        const w3 = this.toWindow(x0, y1);
-        // 顶点（像素 UV，原点左上；y 向下，所以底部 v 更大）。
-        const p0: Vertex = { x: w0.x, y: w0.y, z, u: su, v: sv + sh, color: 0xffffffff };
-        const p1: Vertex = { x: w1.x, y: w1.y, z, u: su + sw, v: sv + sh, color: 0xffffffff };
-        const p2: Vertex = { x: w2.x, y: w2.y, z, u: su + sw, v: sv, color: 0xffffffff };
-        const p3: Vertex = { x: w3.x, y: w3.y, z, u: su, v: sv, color: 0xffffffff };
-        // 展开成两个三角形（p0,p1,p2）与（p0,p2,p3）。
-        const verts: Vertex[] = [p0, p1, p2, p0, p2, p3];
+        // 锚点：默认 (0,0) = 左上（只有 draw_image 消费锚点）。
+        const ax = img?.ax ?? 0;
+        const ay = img?.ay ?? 0;
+        // 左上角：left = x - ax*w，top = y + ay*h（逻辑 y 向上）。
+        const left = x - ax * w;
+        const top = y + ay * h;
+        // 四角（逻辑坐标，TL → TR → BR → BL）。
+        const corners: Array<{ x: number; y: number; u: number; v: number }> = [
+            { x: left, y: top, u: su, v: sv },
+            { x: left + w, y: top, u: su + sw, v: sv },
+            { x: left + w, y: top - h, u: su + sw, v: sv + sh },
+            { x: left, y: top - h, u: su, v: sv + sh },
+        ];
+        // 映到目标窗口坐标（与原生一致：收集时变换）。
+        const mapped = corners.map((c) => {
+            // 取映射后的位置。
+            const p = this.toWindow(c.x, c.y);
+            // 组装顶点（UV 与颜色原样）。
+            return { x: p.x, y: p.y, z, u: c.u, v: c.v, color: 0xffffffff };
+        });
+        // 扇形展开成两个三角形（与原生 collect_primitive_ 的扇形语义一致）。
+        const verts: Vertex[] = [mapped[0], mapped[1], mapped[2], mapped[0], mapped[2], mapped[3]];
+        // 入列。
+        this.items.push({
+            stage: this.collectStage,
+            layer,
+            z,
+            image,
+            vertices: verts,
+            fan: false,
+            sequence: this.sequence++,
+        });
+    }
+
+    /// 收集一次 draw_glyphs（已排好的字形四边形，每图元 9 个数）。
+    ///
+    /// 【与 draw_image 的区别】引擎不查字体、不排版；这里只把
+    ///   `x,y,w,h,u,v,uw,uh,color` 变成四边形，坐标按逻辑→窗口变换。
+    drawGlyphs(image: number, layer: number, z: number, flat: number[]): void {
+        // 图片必须有效（0 = 白纹理）。
+        if (image !== 0) {
+            const img = this.images.resolve(image);
+            // 失效：抛错（调用方按 L2/L3 处理）。
+            if (img === null) {
+                throw new Error(`[L3] draw_glyphs: 图片句柄 ${image} 不存在`);
+            }
+        }
+        // 每图元 9 个数。
+        const per = 9;
+        // 空数组：什么都不画（不是错误）。
+        if (flat.length === 0) {
+            return;
+        }
+        // 长度必须是 9 的倍数。
+        if (flat.length % per !== 0) {
+            throw new Error(`[L3] draw_glyphs 的数组长度必须是 9 的倍数，got ${flat.length}`);
+        }
+        // 逐图元收集。
+        for (let k = 0; k < flat.length; k += per) {
+            // 取九个参数。
+            const gx = flat[k];
+            const gy = flat[k + 1];
+            const gw = flat[k + 2];
+            const gh = flat[k + 3];
+            const gu = flat[k + 4];
+            const gv = flat[k + 5];
+            const guw = flat[k + 6];
+            const guh = flat[k + 7];
+            const gcolor = flat[k + 8];
+            // 四边形（TL → TR → BR → BL；y 向上，矩形向下展开）。
+            const corners: Array<{ x: number; y: number; u: number; v: number }> = [
+                { x: gx, y: gy, u: gu, v: gv },
+                { x: gx + gw, y: gy, u: gu + guw, v: gv },
+                { x: gx + gw, y: gy - gh, u: gu + guw, v: gv + guh },
+                { x: gx, y: gy - gh, u: gu, v: gv + guh },
+            ];
+            // 映到目标窗口坐标。
+            const mapped = corners.map((c) => {
+                // 取映射后的位置。
+                const p = this.toWindow(c.x, c.y);
+                // 组装顶点。
+                return { x: p.x, y: p.y, z, u: c.u, v: c.v, color: gcolor };
+            });
+            // 扇形展开成两个三角形。
+            const verts: Vertex[] = [mapped[0], mapped[1], mapped[2], mapped[0], mapped[2], mapped[3]];
+            // 入列（一个图元一个绘制项，与原生 draw_glyphs 逐图元调用 draw_vertices 等价）。
+            this.items.push({
+                stage: this.collectStage,
+                layer,
+                z,
+                image,
+                vertices: verts,
+                fan: false,
+                sequence: this.sequence++,
+            });
+        }
+    }
+
+    /// 收集一次 draw_quad（四个任意点 + 整张图）。
+    ///
+    /// @param points 12 个数：x1,y1,z1 … x4,y4,z4（逐顶点 z 不参与排序）
+    drawQuad(image: number, layer: number, z: number, points: number[]): void {
+        // 图片必须有效（0 = 白纹理）。
+        const img = image === 0 ? undefined : this.images.resolve(image);
+        // 失效：抛错。
+        if (image !== 0 && img === null) {
+            throw new Error(`[L3] draw_quad: 图片句柄 ${image} 不存在`);
+        }
+        // 整张图的 UV。
+        const texW = img?.w ?? 1;
+        const texH = img?.h ?? 1;
+        // 四个顶点（原生 draw_quad 的顶点顺序：四个点 + 整图 UV）。
+        const uvs: Array<[number, number]> = [
+            [0, 0],
+            [texW, 0],
+            [texW, texH],
+            [0, texH],
+        ];
+        // 组装顶点（逐顶点 z 原样透传，但排序键是参数 z）。
+        const mapped = [0, 1, 2, 3].map((i) => {
+            // 逻辑坐标 → 目标窗口坐标。
+            const p = this.toWindow(points[i * 3], points[i * 3 + 1]);
+            // 顶点。
+            return { x: p.x, y: p.y, z: points[i * 3 + 2], u: uvs[i][0], v: uvs[i][1], color: 0xffffffff };
+        });
+        // 扇形展开成两个三角形。
+        const verts: Vertex[] = [mapped[0], mapped[1], mapped[2], mapped[0], mapped[2], mapped[3]];
         // 入列。
         this.items.push({
             stage: this.collectStage,
@@ -441,6 +650,14 @@ export class Renderer {
         // 顶点不足 3 个：静默（与原版一致）。
         if (verts.length < 3) {
             return;
+        }
+        // 图片必须有效（0 = 白纹理）。
+        if (image !== 0) {
+            const img = this.images.resolve(image);
+            // 失效：抛错（原生在 draw_vertices 里也是 L3）。
+            if (img === null) {
+                throw new Error(`[L3] draw_vertices: 图片句柄 ${image} 不存在`);
+            }
         }
         // 先把逻辑坐标映射到目标窗口坐标（与原生一致：收集时变换）。
         const mapped: Vertex[] = verts.map((v) => {
@@ -475,9 +692,10 @@ export class Renderer {
     /// 收集一个容器的四边形（emit_containers 用）。
     ///
     /// 【语义（与原生 draw_container_quad 一致）】
-    ///   · 尺寸取图片尺寸 × |sx| / |sy|；负缩放 = 镜像（只翻 UV，不改位置）；
+    ///   · 尺寸取**帧矩形** × |sx| / |sy|；负缩放 = 镜像（只翻 UV，不改位置）；
     ///   · 位置 (x, y) 是**左下角**，中心 = (x + w/2, y - h/2)；
     ///   · 四角绕中心旋转 rot；颜色是容器的 rgba；
+    ///   · 帧号越界 ⇒ L3（不静默取第 0 帧）；
     ///   · 颜色/UV 原样透传，坐标按 transform 映到目标窗口。
     drawContainerQuad(
         image: number,
@@ -489,15 +707,21 @@ export class Renderer {
         layer: number,
         z: number,
         rgba: number,
+        frame = 0,
     ): void {
-        // 取图片尺寸（不存在 ⇒ 跳过；调用方应保证 img 有效）。
-        const img = this.images.get(image);
-        if (img === undefined) {
-            return;
+        // 解析图片（失效 ⇒ 抛错：容器还在引用已卸载的图片）。
+        const img = this.images.resolve(image);
+        if (img === null) {
+            throw new Error(`[L3] 容器发射：图片句柄 ${image} 不可用（已被卸载/覆盖）`);
         }
-        // 尺寸：图片宽高 × |sx| / |sy|。
-        const w = img.w * Math.abs(sx);
-        const h = img.h * Math.abs(sy);
+        // 取帧矩形（越界 ⇒ L3）。
+        const fr = this.images.frameRect(image, frame);
+        if (fr === null) {
+            throw new Error(`[L3] 容器发射：帧 ${frame} 越界（该图帧数 ${this.images.frameCount(image)}）`);
+        }
+        // 尺寸：帧宽高 × |sx| / |sy|。
+        const w = fr.w * Math.abs(sx);
+        const h = fr.h * Math.abs(sy);
         // 中心：左下角 (x, y) 加半宽、减半高（逻辑坐标 y 向上）。
         const cx = x + w * 0.5;
         const cy = y - h * 0.5;
@@ -507,20 +731,20 @@ export class Renderer {
         // 四个角的局部偏移（与原生一致：左上、右上、右下、左下）。
         const ox = [-w * 0.5, w * 0.5, w * 0.5, -w * 0.5];
         const oy = [h * 0.5, h * 0.5, -h * 0.5, -h * 0.5];
-        // UV：整张图；负缩放交换两对边（镜像）。
-        let u0 = 0;
-        let u1 = img.w;
-        let v0 = 0;
-        let v1 = img.h;
+        // UV 取帧矩形；负缩放交换两对边（镜像）。
+        let u0 = fr.x;
+        let u1 = fr.x + fr.w;
+        let v0 = fr.y;
+        let v1 = fr.y + fr.h;
         if (sx < 0) {
             // 镜像：交换 u。
-            u0 = img.w;
-            u1 = 0;
+            u0 = fr.x + fr.w;
+            u1 = fr.x;
         }
         if (sy < 0) {
-            // 镜像：交换 v。
-            v0 = img.h;
-            v1 = 0;
+            // 镜像：交换 v（对称于上面交换 u 的写法）。
+            v0 = fr.y + fr.h;
+            v1 = fr.y;
         }
         // 四角的 UV。
         const uu = [u0, u1, u1, u0];
@@ -590,8 +814,8 @@ export class Renderer {
             if (batch.length === 0) {
                 return;
             }
-            // 选纹理。
-            const img = batchImage === 0 ? undefined : this.images.get(batchImage);
+            // 选纹理（白纹理或图片注册表里的图片）。
+            const img = batchImage === 0 ? null : this.images.resolve(batchImage);
             gl.bindTexture(gl.TEXTURE_2D, img?.tex ?? this.whiteTex);
             // 设置 1/纹理尺寸（给像素 UV 归一化）。
             const inv = gl.getUniformLocation(this.mainProgram, 'u_tex_inv_size');

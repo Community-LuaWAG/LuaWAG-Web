@@ -20,6 +20,8 @@ type ImageModuleFactory = (options?: Record<string, unknown>) => Promise<ImageMo
 interface ImageModule {
     /// 8 位堆视图（解码后从 WASM 堆拷出像素）。
     HEAPU8: Uint8Array;
+    /// 32 位堆视图（读探测出的宽高）。
+    HEAP32: Int32Array;
     /// 分配字节。
     _malloc(size: number): number;
     /// 释放字节。
