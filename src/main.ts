@@ -37,8 +37,19 @@ import audioWorkletUrl from './audio/worklet.ts?worker&url';
 /// 【为什么还收 .txt / .md】`gen-manifest` 会把工程目录里的**所有**文件写进
 ///   清单（包括随附的 LICENSE.txt 这类说明文件）；清单列了、提供者读不到，
 ///   启动就会在挂载阶段直接失败。这里把文本类文件一并收进来。
+/// 【为什么还收 .glsl】自定义着色器的片元也是文本（D78）：`wag.draw.load_shader`
+///   从 MEMFS 读它；不收进来就会在挂载阶段失败。
 const RAW_CONTENT = import.meta.glob(
-    ['../content/**/*.lua', '../content/**/*.txt', '../content/**/*.md', '../Projects/**/*.lua', '../Projects/**/*.txt', '../Projects/**/*.md'],
+    [
+        '../content/**/*.lua',
+        '../content/**/*.txt',
+        '../content/**/*.md',
+        '../content/**/*.glsl',
+        '../Projects/**/*.lua',
+        '../Projects/**/*.txt',
+        '../Projects/**/*.md',
+        '../Projects/**/*.glsl',
+    ],
     {
         query: '?raw',
         import: 'default',
