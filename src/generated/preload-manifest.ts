@@ -1,5 +1,5 @@
 // 本文件由 tools/gen-manifest.mjs 生成；不要手改。
-// 生成时间见 git 历史；内容 = content/ + Projects/Smoke 的预载条目。
+// 生成时间见 git 历史；内容 = content/ + Projects/ShaderTest 的预载条目。
 export interface PreloadEntry {
     /** MEMFS 里相对安装根的路径（例如 Luminosa/WagLib/init.lua）。 */
     virtual: string;
@@ -28,5 +28,10 @@ export const PRELOAD_ENTRIES: readonly PreloadEntry[] = [
     { virtual: 'Luminosa/WagLib/screen_presets.lua', source: 'content/Luminosa/WagLib/screen_presets.lua' },
     { virtual: 'Luminosa/WagLib/screen_select.lua', source: 'content/Luminosa/WagLib/screen_select.lua' },
     { virtual: 'Luminosa/WagLib/vocab.lua', source: 'content/Luminosa/WagLib/vocab.lua' },
-    { virtual: 'Luminosa/Project/main.lua', source: 'Projects/Smoke/main.lua' },
+    { virtual: 'Luminosa/Project/alpha.png', source: 'Projects/ShaderTest/alpha.png' },
+    { virtual: 'Luminosa/Project/bg.glsl', source: 'Projects/ShaderTest/bg.glsl' },
+    { virtual: 'Luminosa/Project/glyphs.png', source: 'Projects/ShaderTest/glyphs.png' },
+    { virtual: 'Luminosa/Project/main.lua', source: 'Projects/ShaderTest/main.lua' },
+    { virtual: 'Luminosa/Project/marker.glsl', source: 'Projects/ShaderTest/marker.glsl' },
+    { virtual: 'Luminosa/Project/quadrants.png', source: 'Projects/ShaderTest/quadrants.png' },
 ];
