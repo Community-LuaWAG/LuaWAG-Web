@@ -360,15 +360,17 @@ export class Mixer {
         }
     }
 
-    /// 渲染 `frames` 帧交错 s16 到 `out`（长度 frames × 2）。
+    /// 渲染 `frames` 帧交错样本到 `out`（长度 frames × 2）。
     ///
+    /// 【输出类型】`out` 是 Float32Array 时写 float32（-1..1，AudioWorklet 用）；
+    ///   是 Int16Array 时写 s16（Node 测试 / 导出用）。
     /// 【语义】与原生 `render_` 一致：
     ///   · 先应用本批命令（由调用方在 render 前调 apply）；
     ///   · 逐 voice 累加（音乐与音效各自乘组音量与主音量）；
     ///   · 只取音乐槽的“混音前”样本推给频谱分析器；
     ///   · 音乐没在响时喂静音，让频谱自然衰减；
-    ///   · 最后软限幅并转 s16。
-    render(out: Int16Array, frames: number): void {
+    ///   · 最后软限幅。
+    render(out: Int16Array | Float32Array, frames: number): void {
         // 混音缓冲（浮点）。
         const mix = new Float32Array(frames * CHANNELS);
         // 当前全局增益。
@@ -452,12 +454,23 @@ export class Mixer {
                 this.spectrum.push(0.0);
             }
         }
-        // 软限幅并转 s16。
-        for (let i = 0; i < frames * CHANNELS; i++) {
-            // 限幅。
-            const x = softClip(mix[i]!);
-            // 转 s16（乘 32767）。
-            out[i] = Math.max(-32768, Math.min(32767, Math.round(x * 32767.0)));
+        // 软限幅并写输出。
+        // 【为什么按 out 的类型决定】AudioWorklet 要 float32（-1..1）；
+        //   Node 测试与“按 s16 导出”要 Int16Array。同一个混音器支持两种输出。
+        if (out instanceof Float32Array) {
+            // float32：只做软限幅。
+            for (let i = 0; i < frames * CHANNELS; i++) {
+                // 限幅。
+                out[i] = softClip(mix[i]!);
+            }
+        } else {
+            // s16：限幅后乘 32767 并取整。
+            for (let i = 0; i < frames * CHANNELS; i++) {
+                // 限幅。
+                const x = softClip(mix[i]!);
+                // 转 s16（乘 32767）。
+                out[i] = Math.max(-32768, Math.min(32767, Math.round(x * 32767.0)));
+            }
         }
     }
 }

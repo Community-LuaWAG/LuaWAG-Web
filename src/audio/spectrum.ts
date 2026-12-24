@@ -79,8 +79,12 @@ export class SpectrumAnalyzer {
     private fill = 0;
     /// 已发布的快照（没有就是 null）。
     private published: SpectrumFrame | null = null;
+    /// 发布回调（有就在每次发布后调用；Web 端用来把快照发回主线程）。
+    private readonly onPublish: ((frame: SpectrumFrame) => void) | null;
     /// 构造：建窗与频段表。
-    constructor() {
+    constructor(onPublish?: (frame: SpectrumFrame) => void) {
+        // 保存发布回调（可省略）。
+        this.onPublish = onPublish ?? null;
         // 建表。
         this.buildTables();
     }
@@ -277,5 +281,9 @@ export class SpectrumAnalyzer {
         frame.wave.set(wave);
         // 发布（整份替换）。
         this.published = frame;
+        // 通知监听者（若有）。
+        if (this.onPublish !== null) {
+            this.onPublish(frame);
+        }
     }
 }
