@@ -157,8 +157,6 @@ export class AudioSystem {
             const old = this.slots[oldSlot]!;
             // 旧句柄（用于发 release）。
             const oldHandle = (old.gen << 21) | oldSlot;
-            // 代数 +1（旧句柄立刻失效）。
-            old.gen += 1;
             // 主线程侧的旧数据可以丢了（渲染端有自己的副本）。
             old.samples = new Int16Array(0);
             old.frames = 0;
@@ -353,13 +351,12 @@ export class AudioSystem {
                     '循环时 start_frame < loop_end（否则一开始就回绕）',
             );
         }
-        // 队列满：丢弃并只警告一次。
+        // 队列满：丢弃（与原生一致：返回 id，但不入活跃表）。
         if (this.pending.length >= MAX_PENDING) {
             if (!this.warnedQueueFull) {
                 this.warnedQueueFull = true;
             }
             // 仍然返回 id（与原生一致）。
-            this.active.add(id);
             return id;
         }
         // 排队。
