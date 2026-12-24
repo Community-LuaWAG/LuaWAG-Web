@@ -50,21 +50,38 @@ const AUDIO_ASSETS = import.meta.glob(['../content/**/*.wav', '../content/**/*.o
     eager: true,
 }) as Record<string, string>;
 
-/// 用 raw 内容表与音频资源表提供文件。
+/// 构建期把 content/ 与 Projects/ 下的图片素材打成二进制 URL。
+///
+/// 【为什么与音频分开】图片（.png / .bmp）与字体（.ttf / .otf）也是二进制；
+///   模型 A（D16）挂的是文件字节，解码在脚本调用 load 时同步进行。
+const IMAGE_ASSETS = import.meta.glob(['../content/**/*.png', '../content/**/*.bmp', '../Projects/**/*.png', '../Projects/**/*.bmp'], {
+    query: '?url',
+    import: 'default',
+    eager: true,
+}) as Record<string, string>;
+
+/// 构建期把 content/ 与 Projects/ 下的字体素材打成二进制 URL。
+const FONT_ASSETS = import.meta.glob(['../content/**/*.ttf', '../content/**/*.otf', '../Projects/**/*.ttf', '../Projects/**/*.otf'], {
+    query: '?url',
+    import: 'default',
+    eager: true,
+}) as Record<string, string>;
+
+/// 用 raw 内容表与资源表提供文件。
 function bundleContentProvider(): ContentProvider {
     // 返回提供者。
     return {
         async read(source: string): Promise<string | Uint8Array> {
             // 拼出 glob 的键。
             const key = `../${source}`;
-            // 音频素材：fetch 成字节。
-            const audioUrl = AUDIO_ASSETS[key];
-            if (audioUrl !== undefined) {
+            // 二进制素材（音频 / 图片 / 字体）：fetch 成字节。
+            const binaryUrl = AUDIO_ASSETS[key] ?? IMAGE_ASSETS[key] ?? FONT_ASSETS[key];
+            if (binaryUrl !== undefined) {
                 // 取二进制。
-                const resp = await fetch(audioUrl);
+                const resp = await fetch(binaryUrl);
                 // 失败报错。
                 if (!resp.ok) {
-                    throw new Error(`[boot] 读取音频失败：${source}（${resp.status}）`);
+                    throw new Error(`[boot] 读取素材失败：${source}（${resp.status}）`);
                 }
                 // 返回字节。
                 return new Uint8Array(await resp.arrayBuffer());
@@ -96,8 +113,16 @@ async function main(): Promise<void> {
     const wasmUri = new URL('../third_party/wasmoon-lua5.1/dist/liblua5.1.wasm', import.meta.url).href;
     // OGG 解码器模块地址（stb_vorbis 独立 WASM，单文件内嵌）。
     const oggModuleUrl = new URL('../third_party/stb-vorbis-wasm/dist/stb-vorbis.mjs', import.meta.url).href;
-    // 启动（异步部分）；带上 OGG 解码器地址。
-    const { lua, engine } = await boot(wasmUri, bundleContentProvider(), oggModuleUrl);
+    // 图片解码器模块地址（stb_image 独立 WASM）。
+    const imageModuleUrl = new URL('../third_party/stb-image-wasm/dist/stb-image.mjs', import.meta.url).href;
+    // 字体栅格化模块地址（stb_truetype 独立 WASM）。
+    const fontModuleUrl = new URL('../third_party/stb-truetype-wasm/dist/stb-truetype.mjs', import.meta.url).href;
+    // 启动（异步部分）；带上三个同步解码器的模块地址。
+    const { lua, engine } = await boot(wasmUri, bundleContentProvider(), {
+        ogg: oggModuleUrl,
+        image: imageModuleUrl,
+        font: fontModuleUrl,
+    });
     // 建音频设备（失败 ⇒ 静音模式，不终止）。
     let audioDevice: BrowserAudioDevice | null = null;
     try {
