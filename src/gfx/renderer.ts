@@ -362,9 +362,7 @@ export class Renderer {
         gl.clear(gl.COLOR_BUFFER_BIT);
         // 视口盒：逻辑 render 矩形 → 内部帧缓冲坐标。
         const box = framebufferBoxFor(viewport, renderW, renderH);
-        // 记录视口盒。
-        this.viewportBox = { x: box.x, y: box.y, w: box.w, h: box.h };
-        // 夹到帧缓冲范围。
+        // 夹到帧缓冲范围（vx/vy/vw/vh 是“实际画进帧缓冲的盒”）。
         let vx = box.x;
         let vy = box.y;
         let vw = box.w;
@@ -375,6 +373,9 @@ export class Renderer {
         if (vy + vh > renderH) { vh = renderH - vy; }
         if (vw < 0) { vw = 0; }
         if (vh < 0) { vh = 0; }
+        // 记录视口盒（夹过的；原生 frame_box_ 用的就是夹过的 vx/vy/vw/vh，
+        //   u_box 与自定义着色器批次恢复视口都用它）。
+        this.viewportBox = { x: vx, y: vy, w: vw, h: vh };
         // 设视口与 scissor 为视口盒。
         gl.viewport(vx, vy, vw, vh);
         gl.enable(gl.SCISSOR_TEST);
