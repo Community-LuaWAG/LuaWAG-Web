@@ -4,16 +4,17 @@
 //  浏览器音频设备：AudioContext + AudioWorkletNode。
 //
 //  【自动播放策略】浏览器在用户手势之前不允许出声（AudioContext 处于
-//    suspended）。D 决策里记过这一条：
-//    · 启动不依赖它出声；
+//    suspended）。处理方式：
+//    · 启动不依赖它出声：AudioContext 建好即可用，命令照常发给 worklet；
 //    · 首次用户手势后 resume()；
-//    · 在此之前 AudioSystem 保持静音模式（play 返回 0）。
+//    · resume 之前命令在 worklet 端口排队，解锁后从队列里开始播放
+//      （而不是把 play 判成失败返回 nil）。
 //
 //  【为什么“可用”与“已解锁”分开】
 //    · available()：AudioContext 创建成功（可以收命令）；
 //    · unlocked()：已真正开始出声（AudioContext 状态 running）。
-//    AudioSystem 用 available() 决定 play 是否返回 0；解锁前保持静音模式
-//    与原版“设备打不开 ⇒ 静音模式”一致（失败禁音，不终止）。
+//    AudioSystem 用 available() 决定 play 是否返回 0；创建失败时才进入
+//    静音模式（与原版“设备打不开 ⇒ 静音模式”一致：失败禁音，不终止）。
 // =============================================================================
 
 import type { AudioCommand, AudioDevice, AudioReceipt } from './device';
@@ -51,8 +52,12 @@ export class BrowserAudioDevice implements AudioDevice {
     /// @param workletUrl 编译后的 worklet 模块 URL
     /// 【失败】抛 Error；调用方进入静音模式（不终止）。
     static async create(workletUrl: string): Promise<BrowserAudioDevice> {
-        // 建 AudioContext（采样率由浏览器决定，worklet 内部按 44100 处理）。
-        const context = new AudioContext({ latencyHint: 'interactive' });
+        // 建 AudioContext。
+        // 【为什么固定 44100】PCM 素材是 44100 Hz（与原版一致），混音器按
+        //   采样帧推进；若让 AudioContext 用设备默认采样率（常见 48000），
+        //   输出就会变调、变速。固定 44100 后由浏览器负责与设备采样率转换，
+        //   等价于原生“设备格式不同由 SDL 转换”。
+        const context = new AudioContext({ latencyHint: 'interactive', sampleRate: 44100 });
         // 加载 worklet 模块。
         await context.audioWorklet.addModule(workletUrl);
         // 建节点（2 声道输出）。

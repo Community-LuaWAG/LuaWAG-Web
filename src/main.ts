@@ -114,12 +114,7 @@ async function main(): Promise<void> {
         // 任意一次 pointerdown / keydown 触发解锁（只需一次）。
         const unlock = (): void => {
             // 尝试恢复 AudioContext。
-            void audioDevice?.unlock().then((ok) => {
-                // 成功：解除静音（下一次 play 才会真正出声）。
-                if (ok) {
-                    engine.audio.setDevice(audioDevice);
-                }
-            });
+            void audioDevice?.unlock();
             // 移除监听（只需一次）。
             window.removeEventListener('pointerdown', unlock);
             window.removeEventListener('keydown', unlock);
