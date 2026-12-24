@@ -30,6 +30,7 @@ import { installFsApi } from '../api/fs';
 import { installBootApi } from '../api/boot';
 import { installFailApi } from '../api/fail';
 import { installDrawApi } from '../api/draw';
+import { installInputApi } from '../api/input';
 import { installRngApi } from '../api/rng';
 import { installContainerApi } from '../api/container';
 import { installCollideApi } from '../api/collide';
@@ -94,6 +95,7 @@ export async function boot(wasmUri: string, provider: ContentProvider, oggModule
     installBootApi(api);
     installFailApi(api);
     installDrawApi(api);
+    installInputApi(api);
     installRngApi(api);
     installContainerApi(api);
     installCollideApi(api);

@@ -86,6 +86,14 @@ describe('boot', () => {
             expect(audio).toBe('ok');
             // 日志里不应再有模块装载失败。
             expect(result.engine.log.toText()).not.toContain('模块装载失败');
+            // input 原语已接（之前写了 installInputApi 但没在 boot 里调用）。
+            expect(result.lua.lua.doStringSync('return type(wag.input)')).toBe('table');
+            // 查询返回记录表：down 需要 scancode 参数。
+            expect(result.lua.lua.doStringSync('return wag.input.down(0).value')).toBe(false);
+            // 坐标查询返回 { x, y }。
+            expect(result.lua.lua.doStringSync('return type(wag.input.mouse_pos().x)')).toBe('number');
+            // 手柄列表返回 { devices } 且是 1 基数组（D9）。
+            expect(result.lua.lua.doStringSync('return type(wag.input.gamepad_devices().devices)')).toBe('table');
         } finally {
             // 关闭状态。
             result.lua.close();
