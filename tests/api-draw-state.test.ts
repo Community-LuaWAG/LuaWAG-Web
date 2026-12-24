@@ -149,6 +149,15 @@ describe('wag.draw.set_state', () => {
             expect(st.lua.doStringSync('return wag.draw.get_state().fog.color')).toBe(0);
             expect(st.lua.doStringSync('return wag.draw.get_state().fog.far')).toBe(1000);
             expect(st.lua.doStringSync('return wag.draw.get_state().fog.strength')).toBe(1);
+            // 布尔写法构造全新默认值（原生 fog_state f{}）：先设一组参数，
+            //   再 fog = false，再 fog = true ⇒ 参数回到默认（黑 / 0 / 1000 / 1）。
+            st.lua.doStringSync('wag.draw.set_state { fog = { color = 0x112233, near = 10, far = 20, strength = 0.5 } }');
+            st.lua.doStringSync('wag.draw.set_state { fog = false }');
+            st.lua.doStringSync('wag.draw.set_state { fog = true }');
+            expect(st.lua.doStringSync('return wag.draw.get_state().fog.color')).toBe(0);
+            expect(st.lua.doStringSync('return wag.draw.get_state().fog.near')).toBe(0);
+            expect(st.lua.doStringSync('return wag.draw.get_state().fog.far')).toBe(1000);
+            expect(st.lua.doStringSync('return wag.draw.get_state().fog.strength')).toBe(1);
         });
     });
 

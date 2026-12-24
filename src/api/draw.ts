@@ -519,9 +519,11 @@ export function installDrawApi(ctx: ApiContext): void {
                         // 布尔：enabled 位。
                         if (t === 1) {
                             const on = lc.api.lua_toboolean(lc.L, -1) !== 0;
-                            // 开启：用当前值（若未设置过就是默认）；关闭：enabled=false。
-                            const cur = st.getFog();
-                            const f: FogState = { ...cur.value, enabled: on };
+                            // 【与原版一致】布尔写法构造一份**全新默认值**的雾，
+                            //   只改 enabled（原生 `fog_state f{}; f.enabled = ...`）。
+                            //   所以 `fog = false` 会把 color/near/far/strength 一并
+                            //   重置为默认；之后再 `fog = true` 是黑雾 0..1000。
+                            const f: FogState = { enabled: on, color: 0x000000, nearZ: 0, farZ: 1000, strength: 1 };
                             st.setFog(f);
                             break;
                         }
