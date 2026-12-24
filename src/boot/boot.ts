@@ -42,6 +42,7 @@ import { ImageDecoder } from '../image/image-decoder';
 import { FontDecoder } from '../text/font-decoder';
 import { FontLibrary } from '../text/font';
 import { openWag } from '../lua/bind';
+import type { Renderer } from '../gfx/renderer';
 
 /// 虚拟安装根。
 export const INSTALL_ROOT = '/game';
@@ -79,28 +80,48 @@ export interface BootDecoders {
     font?: string;
 }
 
+/// 启动选项：解码器地址 + 可选的已建渲染器。
+///
+/// 【为什么渲染器要提前注入】`on_game_init`（步骤 5.7）在 `boot()` 内部执行，
+///   而工程通常在那里 `wag.image.load_from_file` / `wag.font.load_ttf`。
+///   若渲染器要等 `boot()` 返回后才建，这些调用会报“渲染器尚未创建”。
+///   ⇒ 浏览器入口先建渲染器，再把它交给 boot；Node 测试不传（保持 null）。
+export interface BootOptions extends BootDecoders {
+    /// 已创建的渲染器（可选；浏览器入口传）。
+    renderer?: Renderer;
+}
+
 /// 启动引擎：建状态、装 API、挂内容、跑引导脚本。
 ///
 /// @param wasmUri liblua5.1.wasm 的地址
 /// @param provider 内容提供者
-/// @param decoders 同步解码器的模块地址（可选）
-export async function boot(wasmUri: string, provider: ContentProvider, decoders?: BootDecoders): Promise<BootResult> {
+/// @param options 解码器地址与可选渲染器
+export async function boot(wasmUri: string, provider: ContentProvider, options?: BootOptions): Promise<BootResult> {
     // 1) 创建 Lua 状态（已装标准库、封堵、钩子槽）。
     const lua = await LuaState.create(wasmUri);
     // 2) 创建引擎门面。
     const engine = new Engine();
+    // 2.1) 有渲染器就提前注入（见 BootOptions 的说明）。
+    if (options?.renderer !== undefined) {
+        engine.renderer = options.renderer;
+    }
     // 2.5) 有解码器地址就异步初始化（D12：异步只发生在 JS 编排层）。
-    if (decoders?.ogg !== undefined) {
-        engine.ogg = await OggDecoder.create(decoders.ogg);
+    if (options?.ogg !== undefined) {
+        engine.ogg = await OggDecoder.create(options.ogg);
     }
     // 2.6) 图片解码器。
-    if (decoders?.image !== undefined) {
-        engine.imageDecoder = await ImageDecoder.create(decoders.image);
+    if (options?.image !== undefined) {
+        engine.imageDecoder = await ImageDecoder.create(options.image);
     }
     // 2.7) 字体库（栅格化器 + 图集页后端）。
-    if (decoders?.font !== undefined) {
-        const fontDecoder = await FontDecoder.create(decoders.font);
+    if (options?.font !== undefined) {
+        const fontDecoder = await FontDecoder.create(options.font);
         engine.fonts = new FontLibrary(fontDecoder);
+    }
+    // 2.8) 字体图集页的图像后端：有渲染器就立刻接上（否则 on_game_init 里的
+    //   font.load_ttf 会报“字体库还没接上渲染器”）。
+    if (options?.renderer !== undefined) {
+        engine.fonts?.attach(options.renderer);
     }
     // 3) 构造绑定上下文。
     const api = makeApiContext(lua, engine);

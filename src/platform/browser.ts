@@ -15,7 +15,7 @@
 
 import { CanvasSurface } from './canvas';
 import { DomInput } from './dom-input';
-import { Renderer } from '../gfx/renderer';
+import type { Renderer } from '../gfx/renderer';
 import type { Engine } from '../engine/engine';
 import { setMouseRelativeHandler } from '../api/input';
 import { BrowserAudioDevice } from '../audio/browser-device';
@@ -33,18 +33,25 @@ export class BrowserPlatform {
     /// 引擎引用。
     private readonly engine: Engine;
 
-    /// 构造：创建 canvas 管理器、渲染器、DOM 输入与音频设备。
+    /// 构造：创建 canvas 管理器、DOM 输入与音频设备。
     ///
-    /// @param audioWorkletUrl 编译后的 worklet 模块地址（可选）
-    constructor(canvas: HTMLCanvasElement, engine: Engine, audioDevice: BrowserAudioDevice | null = null) {
+    /// 【为什么渲染器从外面传】`on_game_init` 在 `boot()` 里执行，而工程会在
+    ///   那里加载图片/字体；渲染器必须早于 boot 就建好（见 BootOptions）。
+    ///   所以这里不再自己建，只接收已经建好的那一个。
+    constructor(
+        canvas: HTMLCanvasElement,
+        engine: Engine,
+        renderer: Renderer,
+        audioDevice: BrowserAudioDevice | null = null,
+    ) {
         // 保存引擎引用。
         this.engine = engine;
         // 保存音频设备（可能为 null）。
         this.audioDevice = audioDevice;
         // 创建 canvas 管理器。
         this.surface = new CanvasSurface(canvas);
-        // 创建渲染器（WebGL2）。
-        this.renderer = Renderer.create(canvas);
+        // 接收渲染器（WebGL2）。
+        this.renderer = renderer;
         // 注入引擎（让 draw API 能收集绘制）。
         engine.renderer = this.renderer;
         // 字体图集页的图像后端就是渲染器（与原生“字体库接上渲染器”同一条）。

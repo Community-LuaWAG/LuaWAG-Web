@@ -21,6 +21,7 @@ import { boot } from './boot/boot';
 import type { ContentProvider } from './boot/boot';
 import { EngineHost } from './engine/loop';
 import { BrowserPlatform } from './platform/browser';
+import { Renderer } from './gfx/renderer';
 import { BrowserAudioDevice } from './audio/browser-device';
 // worklet 模块地址（Vite 把 worklet.ts 编成独立模块并给出 URL）。
 import audioWorkletUrl from './audio/worklet.ts?worker&url';
@@ -29,15 +30,21 @@ import audioWorkletUrl from './audio/worklet.ts?worker&url';
 //  内容提供者（Vite 的 raw 导入）
 // -----------------------------------------------------------------------------
 
-/// 构建期把 content/ 与 Projects/ 下的 .lua 全部打成字符串。
+/// 构建期把 content/ 与 Projects/ 下的文本文件打成字符串。
 ///
 /// 【键】glob 的键形如 `../content/Luminosa/WagLib/init.lua`；
 ///   清单里的 source 是 `content/Luminosa/WagLib/init.lua`，拼上前缀即可。
-const RAW_CONTENT = import.meta.glob(['../content/**/*.lua', '../Projects/**/*.lua'], {
-    query: '?raw',
-    import: 'default',
-    eager: true,
-}) as Record<string, string>;
+/// 【为什么还收 .txt / .md】`gen-manifest` 会把工程目录里的**所有**文件写进
+///   清单（包括随附的 LICENSE.txt 这类说明文件）；清单列了、提供者读不到，
+///   启动就会在挂载阶段直接失败。这里把文本类文件一并收进来。
+const RAW_CONTENT = import.meta.glob(
+    ['../content/**/*.lua', '../content/**/*.txt', '../content/**/*.md', '../Projects/**/*.lua', '../Projects/**/*.txt', '../Projects/**/*.md'],
+    {
+        query: '?raw',
+        import: 'default',
+        eager: true,
+    },
+) as Record<string, string>;
 
 /// 构建期把 content/ 与 Projects/ 下的音频素材打成二进制 URL。
 ///
@@ -117,11 +124,15 @@ async function main(): Promise<void> {
     const imageModuleUrl = new URL('../third_party/stb-image-wasm/dist/stb-image.mjs', import.meta.url).href;
     // 字体栅格化模块地址（stb_truetype 独立 WASM）。
     const fontModuleUrl = new URL('../third_party/stb-truetype-wasm/dist/stb-truetype.mjs', import.meta.url).href;
-    // 启动（异步部分）；带上三个同步解码器的模块地址。
+    // 先建渲染器：on_game_init（在 boot 里执行）就会加载图片 / 字体，
+    // 那时渲染器必须已经在（否则报“渲染器尚未创建”）。
+    const renderer = Renderer.create(canvas);
+    // 启动（异步部分）；带上三个同步解码器的模块地址与渲染器。
     const { lua, engine } = await boot(wasmUri, bundleContentProvider(), {
         ogg: oggModuleUrl,
         image: imageModuleUrl,
         font: fontModuleUrl,
+        renderer,
     });
     // 建音频设备（失败 ⇒ 静音模式，不终止）。
     let audioDevice: BrowserAudioDevice | null = null;
@@ -149,7 +160,7 @@ async function main(): Promise<void> {
         window.addEventListener('keydown', unlock);
     }
     // 建平台接线（渲染器 + DOM 输入 + 音频设备）。
-    const platform = new BrowserPlatform(canvas, engine, audioDevice);
+    const platform = new BrowserPlatform(canvas, engine, renderer, audioDevice);
     // 建帧循环宿主。
     const host = new EngineHost(engine, lua, platform.renderer);
     // 把窗口事件接到 DOM 输入。
