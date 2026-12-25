@@ -37,6 +37,7 @@ import {
     parseVertexColor,
 } from '../gfx/draw-state';
 import type { FogState } from '../gfx/draw-state';
+import { SHAPE_VERTEX_LIMIT, MESH_VERTEX_LIMIT } from '../gfx/vertex-validate';
 
 /// 从 MEMFS 读一个文本文件（同步）；失败抛 Error。
 function readVirtualText(ctx: ApiContext, path: string): string {
@@ -51,12 +52,16 @@ function readVirtualText(ctx: ApiContext, path: string): string {
 }
 
 /// 读一个顶点表（字段 x,y,z,u,v,color 都是数字）。
-function readVertex(ctx: ApiContext, tableIdx: number, index: number): Vertex {
+///
+/// @param what 入口名（draw_vertices / draw_mesh），用于错误文本。
+/// @param tableIdx 顶点表在栈上的绝对下标。
+/// @param index 第几个顶点（1 基）。
+function readVertex(ctx: ApiContext, what: string, tableIdx: number, index: number): Vertex {
     // 取 Lua 上下文。
     const lc = ctx.luaCtx;
     // 必须是表。
     if (lc.api.lua_type(lc.L, tableIdx) !== 5) {
-        luaFail(lc, `[L3] draw_vertices 的第 ${index} 个顶点必须是表，got ${typeName(lc, tableIdx)}`);
+        luaFail(lc, `[L3] ${what} 的第 ${index} 个顶点必须是表，got ${typeName(lc, tableIdx)}`);
     }
     // 读字段的辅助。
     const num = (field: string): number => {
@@ -66,7 +71,7 @@ function readVertex(ctx: ApiContext, tableIdx: number, index: number): Vertex {
         if (lc.api.lua_type(lc.L, -1) !== 3) {
             // 弹掉字段再报错。
             lc.api.lua_settop(lc.L, lc.api.lua_gettop(lc.L) - 1);
-            return luaFail(lc, `[L3] draw_vertices 的第 ${index} 个顶点缺少数字字段 ${field}`) as number;
+            return luaFail(lc, `[L3] ${what} 的第 ${index} 个顶点缺少数字字段 ${field}`) as number;
         }
         // 取值。
         const v = lc.api.lua_tonumber(lc.L, -1);
@@ -82,6 +87,10 @@ function readVertex(ctx: ApiContext, tableIdx: number, index: number): Vertex {
     const u = num('u');
     const v = num('v');
     const color = num('color');
+    // 颜色必须落在 ARGB 范围 [0, 2^32-1]（原生在绑定层查，D85）。
+    if (!(color >= 0 && color <= 4294967295)) {
+        return luaFail(lc, `[L3] ${what} 的第 ${index} 个顶点的 color 超出 ARGB 范围 [0, 4294967295]，got ${color}`) as unknown as Vertex;
+    }
     // 返回顶点。
     return { x, y, z, u, v, color };
 }
@@ -132,8 +141,13 @@ export function installDrawApi(ctx: ApiContext): void {
                 // 组装。
                 src = { u: su, v: sv, w: sw, h: sh };
             }
-            // 收集绘制。
-            eng.renderer?.drawImage(image, Math.trunc(layer), z, x, y, w, h, src);
+            // 收集绘制（渲染器的校验错误必须转成 Lua 错误，D87）。
+            try {
+                eng.renderer?.drawImage(image, Math.trunc(layer), z, x, y, w, h, src);
+            } catch (e) {
+                // 渲染器抛出的 [L3] 错误：交给 pcall 接住。
+                return luaFail(lc, e instanceof Error ? e.message : String(e));
+            }
             // 命令。
             return 0;
         },
@@ -153,6 +167,10 @@ export function installDrawApi(ctx: ApiContext): void {
             // 顶点个数 = 参数总数 - 3。
             const top = lc.api.lua_gettop(lc.L);
             const count = top - 3;
+            // 上限：单笔 ≤ 32（读任何顶点表之前先查，D85）。
+            if (count > SHAPE_VERTEX_LIMIT) {
+                return luaFail(lc, `[L3] draw_vertices 的单笔图元顶点数是 ${count}，超过上限 ${SHAPE_VERTEX_LIMIT}（溢出报错，不自动拆分 —— 批边界由调用方决定）`);
+            }
             // 不足 3 个顶点：静默。
             if (count < 3) {
                 return 0;
@@ -160,10 +178,52 @@ export function installDrawApi(ctx: ApiContext): void {
             // 逐个读顶点。
             const verts: Vertex[] = [];
             for (let i = 0; i < count; i++) {
-                verts.push(readVertex(ctx, 4 + i, i + 1));
+                verts.push(readVertex(ctx, 'draw_vertices', 4 + i, i + 1));
             }
-            // 收集（扇形）。
-            eng.renderer?.drawVertices(image, Math.trunc(layer), z, verts, true);
+            // 收集（扇形；渲染器校验错误转 Lua 错误，D87）。
+            try {
+                eng.renderer?.drawVertices(image, Math.trunc(layer), z, verts, true);
+            } catch (e) {
+                return luaFail(lc, e instanceof Error ? e.message : String(e));
+            }
+            // 命令。
+            return 0;
+        },
+        // draw_mesh(image, layer, z, v1, v2, ...) —— 三角形列表（D84）
+        draw_mesh: () => {
+            // 相位守卫。
+            if (!eng.renderer?.drawsAllowed()) {
+                return luaFail(lc, '[L3] draw_mesh 在渲染相位之外被调用');
+            }
+            // 前三个参数：图片 / 层 / z。
+            const image = argNumber(lc, 1);
+            const layer = argNumber(lc, 2);
+            const z = argNumber(lc, 3);
+            if (image === undefined || layer === undefined || z === undefined) {
+                return luaFail(lc, '[L3] draw_mesh 的前三个参数必须是数字');
+            }
+            // 顶点个数 = 参数总数 - 3。
+            const top = lc.api.lua_gettop(lc.L);
+            const count = top - 3;
+            // 上限：≤ 65535（读任何顶点表之前先查）。
+            if (count > MESH_VERTEX_LIMIT) {
+                return luaFail(lc, `[L3] draw_mesh 的顶点个数是 ${count}，超过上限 ${MESH_VERTEX_LIMIT}（= 2^16 - 1；超限报错，不静默截断）`);
+            }
+            // 不足 3 个顶点：静默（与原生一致，先于读表）。
+            if (count < 3) {
+                return 0;
+            }
+            // 逐个读顶点（65535 个表；读进 TS 数组，事务性：全部读完才交给渲染器）。
+            const verts: Vertex[] = [];
+            for (let i = 0; i < count; i++) {
+                verts.push(readVertex(ctx, 'draw_mesh', 4 + i, i + 1));
+            }
+            // 交给渲染器收集（三角形列表；顶点 z 透传；拒绝着色器状态）。
+            try {
+                eng.renderer?.drawMesh(image, Math.trunc(layer), z, verts);
+            } catch (e) {
+                return luaFail(lc, e instanceof Error ? e.message : String(e));
+            }
             // 命令。
             return 0;
         },
@@ -272,33 +332,37 @@ export function installDrawApi(ctx: ApiContext): void {
             if (!eng.renderer?.drawsAllowed()) {
                 return luaFail(lc, '[L3] emit_containers 在渲染相位之外被调用');
             }
-            // 遍历所有池。
-            for (let p = 0; p < eng.containers.poolCount(); p++) {
-                // 取池。
-                const pool = eng.containers.pool(p);
-                // 遍历存活容器。
-                pool.forEachLive((c) => {
-                    // 不可见或无贴图：跳过。
-                    if (c.visible === 0 || c.img === 0) {
-                        return;
-                    }
-                    // 收集四边形（带帧号与容器自己的三维绘制状态；R27）。
-                    eng.renderer?.drawContainerQuad(
-                        c.img,
-                        c.x,
-                        c.y,
-                        c.sx,
-                        c.sy,
-                        c.rot,
-                        c.layer,
-                        c.z,
-                        c.rgba,
-                        c.frame,
-                        c.blend,
-                        c.vcolor,
-                        c.texAlpha,
-                    );
-                });
+            // 遍历所有池（渲染器错误必须转成 Lua 错误，D87）。
+            try {
+                for (let p = 0; p < eng.containers.poolCount(); p++) {
+                    // 取池。
+                    const pool = eng.containers.pool(p);
+                    // 遍历存活容器。
+                    pool.forEachLive((c) => {
+                        // 不可见或无贴图：跳过。
+                        if (c.visible === 0 || c.img === 0) {
+                            return;
+                        }
+                        // 收集四边形（带帧号与容器自己的三维绘制状态；R27）。
+                        eng.renderer?.drawContainerQuad(
+                            c.img,
+                            c.x,
+                            c.y,
+                            c.sx,
+                            c.sy,
+                            c.rot,
+                            c.layer,
+                            c.z,
+                            c.rgba,
+                            c.frame,
+                            c.blend,
+                            c.vcolor,
+                            c.texAlpha,
+                        );
+                    });
+                }
+            } catch (e) {
+                return luaFail(lc, e instanceof Error ? e.message : String(e));
             }
             // 命令：无返回值。
             return 0;
