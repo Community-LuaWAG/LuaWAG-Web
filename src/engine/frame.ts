@@ -218,6 +218,12 @@ export interface FrameHooks {
     applyState(): void;
     /// 阶段 12：present 与快照捕获。
     present(fs: FrameState): void;
+    /// 帧末收尾（阶段 12 之后、休眠与否都调用）。
+    ///
+    /// 【为什么单独一个钩子】诊断导出（perf_log / pool_log）要每帧都写，
+    ///   包括休眠/暂停帧；present 在休眠时被跳过（D30），所以不能挂在它后面。
+    ///   原生也是在 present 之后、无条件写（frame.cpp 帧末段）。
+    frameEnd?(fs: FrameState): void;
 }
 
 // -----------------------------------------------------------------------------
@@ -338,6 +344,8 @@ export class FramePipeline {
             if (!this.fs.pipelineAsleep) {
                 this.hooks.present(this.fs);
             }
+            // 帧末收尾（休眠与否都调用；诊断导出挂在这里）。
+            this.hooks.frameEnd?.(this.fs);
             // 跑完一帧。
             return true;
         } finally {

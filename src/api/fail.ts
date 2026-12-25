@@ -78,6 +78,20 @@ export function installFailApi(ctx: ApiContext): void {
                 ctx.engine.state.requestExit();
                 // 记 L4 日志。
                 ctx.engine.log.terminate('script', text, ctx.now());
+                // 诊断导出：写一行 errors.jsonl 的 terminate（D100）。
+                ctx.engine.diagnostics.writeError(
+                    {
+                        level: 'terminate',
+                        cls: 'script_error',
+                        where,
+                        got,
+                        want,
+                        sentence,
+                        file: null,
+                        line: null,
+                    },
+                    Date.now(),
+                );
                 // 抛出（让脚本侧看到；主循环负责停）。
                 return luaFail(lc, text);
             }

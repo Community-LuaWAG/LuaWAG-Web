@@ -25,6 +25,7 @@ import { setLogicFrame } from '../api/time';
 import type { InputEvent } from '../platform/input-event';
 import { makeRect } from '../space/rect';
 import type { Engine as EngineType } from './engine';
+import { POOL_LOG_INTERVAL_FRAMES } from '../diagnostics/diagnostics';
 
 /// 记一条 L2 日志（碰撞回调失败用）。
 function engLogWarn(engine: EngineType, message: string): void {
@@ -78,6 +79,12 @@ export class HookCaller {
             const msg = api.lua_type(L, -1) === 4 ? api.lua_tostring(L, -1) : '(非字符串错误)';
             // 恢复栈。
             api.lua_settop(L, base);
+            // 诊断导出：捕获点落盘（D100）。
+            //
+            // 【与原生同一条 E11】钩子里的 pcall 失败 = 脚本自己没接住：
+            //   · 以 `[L3]` 开头的文本（引擎的 raise 一路没被接住）⇒ 写 raise 行；
+            //   · 其余（普通 Lua 报错）⇒ 写 warn 行。
+            this.recordHookFailure(name, msg);
             // 记 L2。
             this.logL2(`脚本钩子执行出错（${name}）：${msg}`);
             return false;
@@ -95,6 +102,30 @@ export class HookCaller {
         if (this.logger !== null) {
             this.logger(message);
         }
+    }
+
+    /// 记录一次钩子 pcall 失败（D100 的捕获点落盘）。
+    ///
+    /// 【规则】以 `[L3]` 开头 ⇒ `raise` 行；其余 ⇒ `warn` 行（与原生 E11
+    ///   的“L3 未捕获才写 raise，普通 Lua 报错写 warn”一致）。
+    private recordHookFailure(hook: string, message: string): void {
+        // 没有诊断回调：不记。
+        if (this.diagErrorLogger === null) {
+            return;
+        }
+        // 是否 L3。
+        const isRaise = message.startsWith('[L3]');
+        // 交给回调。
+        this.diagErrorLogger(isRaise ? 'raise' : 'warn', hook, message);
+    }
+
+    /// 错误诊断回调（由引擎注入）。
+    private diagErrorLogger: ((level: 'raise' | 'warn', where: string, message: string) => void) | null = null;
+
+    /// 注入错误诊断回调。
+    setDiagErrorLogger(fn: (level: 'raise' | 'warn', where: string, message: string) => void): void {
+        // 保存。
+        this.diagErrorLogger = fn;
     }
 
     /// 日志回调（由引擎注入）。
@@ -129,6 +160,22 @@ export class EngineHost {
         // 建钩子调用器并注入日志。
         this.hooks = new HookCaller(lua);
         this.hooks.setLogger((m) => engine.log.warn('script', m, Date.now()));
+        // 捕获点落盘（D100）：钩子 pcall 失败时按 [L3] 前缀分 raise / warn。
+        this.hooks.setDiagErrorLogger((level, hook, message) =>
+            engine.diagnostics.writeError(
+                {
+                    level,
+                    cls: level === 'raise' ? 'boundary_validation' : 'script_error',
+                    where: hook,
+                    got: '',
+                    want: '',
+                    sentence: message,
+                    file: null,
+                    line: null,
+                },
+                Date.now(),
+            ),
+        );
         // 构造帧管线的依赖。
         const hooks: FrameHooks = this.makeFrameHooks();
         // 建帧管线。
@@ -303,8 +350,70 @@ export class EngineHost {
                 }
                 // 更新尺寸（输出尺寸由平台层维护）。
             },
+            // 帧末收尾：诊断导出（perf 逐帧、pool 每 60 帧；D101 / D102）。
+            //
+            // 【为什么在这里而不是 present】present 在休眠/无窗口时被跳过，
+            //   而原生是每帧无条件写 perf（暂停帧也写）；帧管线最后无条件调本钩子。
+            frameEnd: (fs) => {
+                // 更新帧号。
+                this.engine.diagnostics.setFrame(fs.frameCount);
+                // 写诊断行（关闭时是空操作）。
+                this.writeDiagnostics(fs, this.renderer);
+            },
         };
     }
+
+    /// 写诊断行（perf 逐帧、pool 每 60 帧；D101 / D102）。
+    ///
+    /// 【为什么在 present 末尾】与原生同一时机：帧末、present 之后，
+    ///   `frame_ms` 与 `containers` 都已经确定（容器回收在 present 之后，
+    ///   但 Web 的容器回收在帧管线外部，这里用当前存活数近似）。
+    private writeDiagnostics(fs: import('./frame').FrameState, renderer: Renderer | null): void {
+        // 取诊断器；关闭时所有 write* 都是空操作。
+        const d = this.engine.diagnostics;
+        // 关闭：直接返回（不计算统计，省开销）。
+        if (!d.isEnabled()) {
+            return;
+        }
+        // 渲染统计（取走即清零）。
+        const stats = renderer === null
+            ? { submissions: 0, flushes: 0, vertices: 0, primitives: 0 }
+            : renderer.takeDrawStats();
+        // 容器存活数（各池之和；含已标 dead 未回收）。
+        let containers = 0;
+        const pools = this.engine.containers;
+        for (let i = 0; i < pools.poolCount(); i++) {
+            containers += pools.pool(i).aliveCount();
+        }
+        // 本帧工作耗时：阶段 2 记账之后 → 现在（毫秒）。
+        const frameMs = performance.now() - fs.workBeginMs;
+        // 写 perf 行。
+        d.writePerf({
+            targetFps: this.engine.state.getTargetFps(),
+            containers,
+            drawCalls: stats.submissions,
+            frameMs,
+        });
+        // 每 60 帧写一行 pool_log（约 1 Hz；D102）。
+        //
+        // 【为什么记 lastPoolFrame】暂停帧的帧号不推进：若只判 `frameCount % 60`，
+        //   暂停在第 60 帧时会每帧都写一行；这里按“帧号首次到达 60 的倍数”写一次。
+        if (fs.frameCount > 0 && fs.frameCount % POOL_LOG_INTERVAL_FRAMES === 0 && fs.frameCount !== this.lastPoolFrame) {
+            // 记下已写过的帧号。
+            this.lastPoolFrame = fs.frameCount;
+            // 收集各池。
+            const rows = [];
+            for (let i = 0; i < pools.poolCount(); i++) {
+                const p = pools.pool(i);
+                rows.push({ name: p.nameOf(), capacity: p.capacity(), active: p.aliveCount() });
+            }
+            // 写一行。
+            d.writePool(rows);
+        }
+    }
+
+    /// 上一次写 pool_log 的帧号（避免暂停帧重复写）。
+    private lastPoolFrame = 0;
 
     /// 执行本帧的碰撞（Main 分支）。
     ///

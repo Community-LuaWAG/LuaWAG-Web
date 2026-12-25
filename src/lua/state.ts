@@ -25,6 +25,22 @@ import { installBitLibrary } from './bit';
 import { Severity } from '../error/error';
 
 // -----------------------------------------------------------------------------
+//  诊断钩子（D100）
+// -----------------------------------------------------------------------------
+
+/// 未捕获错误的诊断回调：`(级别, 位置, 文本)`。
+export type UncaughtErrorRecorder = (level: 'raise' | 'warn', where: string, message: string) => void;
+
+/// 当前钩子（null = 未注入）。
+let uncaughtRecorder: UncaughtErrorRecorder | null = null;
+
+/// 注入未捕获错误的诊断回调（boot 注入；未注入时什么都不做）。
+export function setUncaughtErrorRecorder(fn: UncaughtErrorRecorder | null): void {
+    // 保存。
+    uncaughtRecorder = fn;
+}
+
+// -----------------------------------------------------------------------------
 //  常量
 // -----------------------------------------------------------------------------
 
@@ -240,6 +256,7 @@ export class LuaState {
     /// 执行一段脚本（同步，带 pcall）。
     ///
     /// 【返回】成功返回 undefined；失败抛出带错误文本的 Error。
+    /// 【诊断（D100）】脚本自己没接住的 `[L3]` 在这里落盘（捕获点）。
     doStringSync(script: string, chunkName: string): void {
         // 用 wasmoon 的同步执行入口（内部走 pcall）。
         try {
@@ -247,6 +264,8 @@ export class LuaState {
         } catch (e) {
             // 抛出的错误统一包装成带 chunk 名的文本。
             const msg = e instanceof Error ? e.message : String(e);
+            // 诊断：捕获点落盘（未接住的 raise）。
+            this.recordUncaught(chunkName, msg);
             throw new Error(`[L3] ${chunkName}: ${msg}`);
         }
     }
@@ -259,8 +278,25 @@ export class LuaState {
         } catch (e) {
             // 抛出的错误统一包装成带路径的文本。
             const msg = e instanceof Error ? e.message : String(e);
+            // 诊断：捕获点落盘。
+            this.recordUncaught(path, msg);
             throw new Error(`[L3] ${path}: ${msg}`);
         }
+    }
+
+    /// 诊断：脚本未捕获的错误（D100）。
+    ///
+    /// 【规则】文本以 `[L3]` 开头 ⇒ `raise` 行；其余 ⇒ `warn` 行
+    ///   （与原生 E11 的“L3 未捕获才写 raise，普通 Lua 报错写 warn”一致）。
+    private recordUncaught(where: string, message: string): void {
+        // 没有钩子：不记。
+        if (uncaughtRecorder === null) {
+            return;
+        }
+        // 分类。
+        const level = message.startsWith('[L3]') ? 'raise' : 'warn';
+        // 交给钩子。
+        uncaughtRecorder(level, where, message);
     }
 
     /// 把一个字符串/字节内容挂进 MEMFS。

@@ -213,6 +213,14 @@ export class Renderer {
     ///   调 endFrame / present；这里再加一道闸，防止脚本或平台层在丢失
     ///   期间误调 GL（会产生大量 GL 错误与噪音）。
     private contextLost = false;
+    /// 本帧提交次数（glDrawArrays 次数；D101 的 draw_calls）。
+    private statSubmissions = 0;
+    /// 本帧 flush 次数。
+    private statFlushes = 0;
+    /// 本帧提交的顶点数。
+    private statVertices = 0;
+    /// 本帧图元数（一笔形状）。
+    private statPrimitives = 0;
     /// 上下文丢失回调（由 main.ts 注入：停循环 / 重启循环）。
     ///
     /// 【为什么用回调而不是在这里直接停】渲染器不知道 rAF 循环怎么停；
@@ -1461,6 +1469,8 @@ export class Renderer {
             batchParamsSet = it.paramsSet;
             batchParams = it.params;
             batchCustom = custom;
+            // 图元计数：一个绘制项 = 一笔形状（与原生 stat_primitives_ 同口径）。
+            this.statPrimitives += 1;
             // 加入本项顶点。
             batch.push(...it.vertices);
         }
@@ -1477,6 +1487,27 @@ export class Renderer {
         // 帧末回收：挂起的旧图片纹理（D86；卸载/覆盖延迟到本帧画完再生效）。
         this.flushPendingDestroyTextures();
         this.items.length = 0;
+    }
+
+    /// 取走本帧渲染统计并清零（D101；perf_log 的 draw_calls 来源）。
+    ///
+    /// 【为什么取走即清零】与原生 take_draw_stats 一致：一份基线，避免
+    ///   多个读者各自记基线。帧管线每帧末调一次。
+    takeDrawStats(): { submissions: number; flushes: number; vertices: number; primitives: number } {
+        // 拷贝。
+        const out = {
+            submissions: this.statSubmissions,
+            flushes: this.statFlushes,
+            vertices: this.statVertices,
+            primitives: this.statPrimitives,
+        };
+        // 清零。
+        this.statSubmissions = 0;
+        this.statFlushes = 0;
+        this.statVertices = 0;
+        this.statPrimitives = 0;
+        // 返回。
+        return out;
     }
 
     /// 帧末销毁挂起的图片纹理（D86）。
@@ -1555,9 +1586,16 @@ export class Renderer {
     }
 
     /// 把一批顶点上传并绘制。
+    ///
+    /// 【统计（D101）】每批一次 `glDrawArrays` ⇒ submissions / flushes 各 +1，
+    ///   顶点数按传入的顶点数累加；帧末由 `takeDrawStats()` 取走并清零。
     private drawBatch(verts: Vertex[]): void {
         // 取 gl。
         const gl = this.gl;
+        // 统计：一次提交、一次 flush、N 个顶点。
+        this.statSubmissions += 1;
+        this.statFlushes += 1;
+        this.statVertices += verts.length;
         // 每个顶点 9 个 float：x,y,z,u,v,B,G,R,A（颜色 B,G,R,A 与着色器 .bgr 配对）。
         const data9 = new Float32Array(verts.length * 9);
         // 逐顶点填充。

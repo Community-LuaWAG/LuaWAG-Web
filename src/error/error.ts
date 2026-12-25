@@ -219,6 +219,11 @@ export class WagError extends Error {
 }
 
 /// 拒绝一次调用（L3）：抛出 Lua error，本次调用不生效。
+///
+/// 【诊断导出（D100）】这里**不**写 errors.jsonl。原生 E11 的规则是
+///   “L3 未捕获才写”：写记录发生在捕获点（`capture_error` / 钩子 pcall 失败），
+///   被脚本自己的 pcall 接住的 L3 不留记录。Web 端的捕获点也在 `HookCaller`
+///   与 `LuaState.doStringSync`，见那里的 `[L3]` 分类记录。
 export function failBoundary(e: ErrorValue): never {
     // 缺省类别是边界校验；若调用方给了类别则以它为准。
     const value: ErrorValue = {
@@ -231,13 +236,55 @@ export function failBoundary(e: ErrorValue): never {
 }
 
 /// 内部不变量被破坏（L4）：浏览器内转为停止帧循环。
+///
+/// 【诊断导出（D100）】L4 在抛出处写 `terminate` 行（原生 `fail_host` 也是
+///   在终止前写，不依赖捕获点）。
 export function failInternal(message: string): never {
     // 内部不变量固定走 L4。
-    throw new WagError({
+    const value: ErrorValue = {
         cls: ErrorClass.InternalInvariant,
         level: Severity.Terminate,
         sentence: message,
-    });
+    };
+    // 诊断记录（terminate 行；门禁关闭时是空操作）。
+    recordDiagnosticError(value);
+    // 抛出。
+    throw new WagError(value);
+}
+
+// -----------------------------------------------------------------------------
+//  诊断记录钩子（D100）
+// -----------------------------------------------------------------------------
+
+/// 诊断记录回调：把一条错误交给诊断导出器（写 errors.jsonl）。
+///
+/// 【为什么用模块级钩子】`failBoundary` 在绑定层与容器层都会调用，那里
+///   没有 engine 引用；原生用 `set_boundary_raiser` 也是同一个形状。
+///   钩子由 boot 注入；未注入时什么都不做（错误行为不变）。
+export type DiagnosticErrorRecorder = (value: ErrorValue, level: Severity) => void;
+
+/// 当前钩子（null = 未注入）。
+let diagnosticRecorder: DiagnosticErrorRecorder | null = null;
+
+/// 注入诊断记录钩子。
+export function setDiagnosticRecorder(fn: DiagnosticErrorRecorder | null): void {
+    // 保存。
+    diagnosticRecorder = fn;
+}
+
+/// 把一条错误交给诊断导出器（内部用）。
+///
+/// 【只记有类别的错误】`ErrorValue` 的 level 缺省时按 cls 推导，与错误行为
+///   同一条决策表；这里只负责“抄一份给导出器”。
+function recordDiagnosticError(value: ErrorValue): void {
+    // 没有钩子：不记。
+    if (diagnosticRecorder === null) {
+        return;
+    }
+    // 推导级别（与 classSeverity 同一条）。
+    const level = value.level ?? classSeverity(value.cls ?? ErrorClass.ScriptError);
+    // 交给钩子。
+    diagnosticRecorder(value, level);
 }
 
 // -----------------------------------------------------------------------------
