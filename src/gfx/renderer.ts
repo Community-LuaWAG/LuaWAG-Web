@@ -38,6 +38,7 @@ import {
 import { DrawState, BLEND_FACTORS, BLEND_COUNT, TEX_ALPHA_COUNT, VERTEX_COLOR_COUNT, fogEquals, makeFog, shaderUvInvSize } from './draw-state';
 import type { FogState } from './draw-state';
 import { ShaderRegistry, RETIRED_SHADER_CAPACITY, SHADER_SLOT_CAPACITY } from './shader-registry';
+import { findVertexDefect, clampUvOrDefect, MESH_VERTEX_LIMIT } from './vertex-validate';
 import { framebufferBoxFor, fitInto } from '../space/rect';
 import { ImageRegistry } from '../image/image-registry';
 import type { FrameRect, ImageFilter } from '../image/image-registry';
@@ -96,8 +97,11 @@ export interface DrawItem {
     z: number;
     /// 来源：0 = 容器，1 = 脚本绘制（原生 draw_item::source）。
     source: number;
-    /// 图片来源（0 = 白纹理）。
-    image: number;
+    /// 图片来源（已解析的纹理对象；D86）。
+    ///
+    /// 【为什么不是图片句柄】卸载 / 同名覆盖后句柄立即失效，但本帧已收集的
+    ///   绘制项仍要画完；直接存纹理对象，帧末销毁纹理之前都有效。
+    tex: WebGLTexture;
     /// 顶点列表。
     vertices: Vertex[];
     /// 是否用扇形三角化（true）还是三角形列表（false）。
@@ -199,6 +203,8 @@ export class Renderer {
     private retiredShaders: WebGLProgram[] = [];
     /// 本帧退役是否已经提醒过（只提醒一次）。
     private retiredShaderWarned = false;
+    /// 本帧挂起的待销毁纹理（D86：卸载/覆盖后活到帧末再删）。
+    private pendingDestroyTextures: WebGLTexture[] = [];
     /// 本帧收集的绘制项。
     private items: DrawItem[] = [];
     /// 收集序号。
@@ -457,11 +463,11 @@ export class Renderer {
     /// 【名字】字体图集页用保留名 `__font:<字体>:p<i>`；保留名的图片不允许脚本
     ///   挂帧表 / 设锚点（与原生 is_reserved_image_handle 一致）。
     createImage(name: string, width: number, height: number, pixels: Uint8Array, filter: ImageFilter = 'linear'): number {
-        // 同名覆盖：先卸载旧的。
+        // 同名覆盖：先卸载旧的（句柄立即失效、槽位立即回空闲表）。
         const old = this.images.unloadByName(name);
-        // 删掉旧纹理。
+        // 旧纹理进挂起队列（帧末销毁；D86）。
         if (old !== null) {
-            this.gl.deleteTexture(old);
+            this.pendingDestroyTextures.push(old);
         }
         // 创建纹理。
         const tex = createTexture(this.gl, width, height, filter === 'nearest' ? this.gl.NEAREST : this.gl.LINEAR, pixels);
@@ -482,9 +488,9 @@ export class Renderer {
     loadImage(name: string, width: number, height: number, pixels: Uint8Array, filter: ImageFilter = 'nearest'): number {
         // 同名覆盖：先卸载旧的（代数 +1，旧句柄立即失效）。
         const old = this.images.unloadByName(name);
-        // 删掉旧纹理。
+        // 旧纹理进挂起队列（帧末销毁；D86）。
         if (old !== null) {
-            this.gl.deleteTexture(old);
+            this.pendingDestroyTextures.push(old);
         }
         // 创建新纹理（过滤按参数）。
         const tex = createTexture(this.gl, width, height, filter === 'nearest' ? this.gl.NEAREST : this.gl.LINEAR, pixels);
@@ -584,9 +590,9 @@ export class Renderer {
     unloadImageByName(name: string): void {
         // 卸载并拿到旧纹理。
         const old = this.images.unloadByName(name);
-        // 删纹理。
+        // 旧纹理进挂起队列（帧末销毁；D86）。
         if (old !== null) {
-            this.gl.deleteTexture(old);
+            this.pendingDestroyTextures.push(old);
         }
     }
 
@@ -594,9 +600,9 @@ export class Renderer {
     unloadImage(handle: number): void {
         // 卸载并拿到旧纹理。
         const old = this.images.unloadHandle(handle);
-        // 删纹理。
+        // 旧纹理进挂起队列（帧末销毁；D86）。
         if (old !== null) {
-            this.gl.deleteTexture(old);
+            this.pendingDestroyTextures.push(old);
         }
     }
 
@@ -705,6 +711,8 @@ export class Renderer {
     ///
     /// 【拒绝自定义着色器】draw_image 用逻辑坐标与锚点，与“shader 模式下顶点是
     ///   整帧像素”的语义冲突 ⇒ 直接 L3，不静默画错（D80）。
+    /// 【校验】x/y/w/h 与取图矩形必须有限（D85）；顶点有限值与 UV 越界由
+    ///   collectScriptVertices 统一兜底。
     drawImage(
         image: number,
         layer: number,
@@ -720,6 +728,25 @@ export class Renderer {
             throw new Error(
                 '[L3] draw_image 不接受自定义着色器；先 wag.draw.set_state{shader=0}，或用 draw_vertices（像素坐标）',
             );
+        }
+        // 标量有限值检查（D85；原生 draw_image 在拼顶点之前逐个查）。
+        const finite = (name: string, v: number): void => {
+            // 非有限值（NaN / ±Infinity）⇒ L3。
+            if (!Number.isFinite(v)) {
+                throw new Error(`[L3] draw_image 的 ${name} 不是有限值（got = ${v}）`);
+            }
+        };
+        // 位置与尺寸。
+        finite('x', x);
+        finite('y', y);
+        finite('w', w);
+        finite('h', h);
+        // 取图矩形（给了才查）。
+        if (src !== undefined) {
+            finite('取图矩形 u', src.u);
+            finite('取图矩形 v', src.v);
+            finite('取图矩形 w', src.w);
+            finite('取图矩形 h', src.h);
         }
         // 查图片尺寸（image=0 时 1×1）。
         const img = image === 0 ? undefined : this.images.resolve(image);
@@ -746,53 +773,115 @@ export class Renderer {
             { x: left, y: top - h, z: 0, u: su, v: sv + sh, color: 0xffffffff },
         ];
         // 交给共用收集（变换 / 展开 / 状态快照都在那里）。
-        this.collectScriptVertices(image, layer, z, quad, true);
+        this.collectScriptVertices(image, layer, z, quad, true, 'draw_image', false);
     }
 
-    /// 收集一次脚本绘制（draw_image / draw_glyphs / draw_quad / draw_vertices 共用）。
+    /// 校验一批脚本顶点：有限值 +（非 shader 模式）UV 越界。
+    ///
+    /// 【为什么独立出来】`draw_glyphs` 要在**收集任何图元之前**把整批查完
+    ///   （事务性：不能前几个字形已经入列、后面一个坏图元才报错）。
+    /// 【只查不改】钳制在 collectScriptVertices 的变换阶段做。
+    private validateScriptVertices(
+        verts: readonly Vertex[],
+        texW: number,
+        texH: number,
+        shaderMode: boolean,
+        what: string,
+    ): void {
+        // 整批有限值。
+        const d = findVertexDefect(verts);
+        // 有缺陷：整批不发（L3）。
+        if (d !== null) {
+            throw new Error(
+                `[L3] ${what} 第 ${d.index + 1} 个顶点的 ${d.field} 不是有限值（got = ${d.value}）—— 整批不发`,
+            );
+        }
+        // shader 模式跳过 UV 钳制（UV 是四边形局部像素，与纹理尺寸无关）。
+        if (shaderMode) {
+            return;
+        }
+        // 逐顶点查 UV。
+        for (let i = 0; i < verts.length; i++) {
+            // 按纹理尺寸校验并夹取。
+            const c = clampUvOrDefect(verts[i].u, verts[i].v, texW, texH);
+            // 超出容差：整批不发（L3），带定位与纹理尺寸。
+            if (!c.ok) {
+                throw new Error(
+                    `[L3] ${what} 第 ${i + 1} 个顶点的 ${c.field} 越界（got = ${c.value}，纹理 ${texW}x${texH}）—— 整批不发`,
+                );
+            }
+        }
+    }
+
+    /// 收集一次脚本绘制（draw_image / draw_glyphs / draw_quad / draw_vertices / draw_mesh 共用）。
     ///
     /// 【这里做什么】
-    ///   ① 图片校验；
+    ///   ① z 有限值检查（排序键）；
     ///   ② 解析着色器状态（失效句柄 ⇒ L3）；
-    ///   ③ 顶点变换：shader 模式按整帧像素直通，否则做逻辑→窗口变换（D80）；
-    ///   ④ 扇形展开成三角形列表；
-    ///   ⑤ 把当前状态的**生效值**抄进绘制项（D76）。
+    ///   ③ 图片校验；
+    ///   ④ 顶点有限值与 UV 越界校验（D85）；
+    ///   ⑤ 顶点变换：shader 模式按整帧像素直通，否则做逻辑→窗口变换（D80）；
+    ///   ⑥ 扇形展开成三角形列表；
+    ///   ⑦ 把当前状态的**生效值**抄进绘制项（D76）。
     ///
-    /// 【顶点 z 恒 0】原生在 draw_vertices 里只赋 x/y/u/v/color，顶点 z 保持
-    ///   默认 0；`z` 参数只是排序键（D77）。这里统一写 0，避免脚本的 z 字段
-    ///   悄悄影响雾的距离。
+    /// 【顶点 z】`keepZ=false` 时统一写 0（与原生 draw_vertices 一致：它不把
+    ///   脚本顶点的 z 抄进 GPU 顶点）；`keepZ=true` 只在 `draw_mesh` 用
+    ///   （原生 draw_mesh 透传 z，是脚本侧唯一让雾距离非零的入口，D84）。
     private collectScriptVertices(
         image: number,
         layer: number,
         z: number,
         verts: Vertex[],
         fan: boolean,
+        what: string,
+        keepZ: boolean,
     ): void {
-        // 图片尺寸（image=0 时 1×1）。
+        // z 必须是有限实数（排序键；NaN 会让排序不可信）。
+        if (!Number.isFinite(z)) {
+            throw new Error(`[L3] ${what} 的 z 不是有限值（got = ${z}）`);
+        }
+        // 图片尺寸（image=0 时 1×1）与纹理对象。
         let texW = 1;
         let texH = 1;
+        let tex: WebGLTexture = this.whiteTex;
         // 校验图片。
         if (image !== 0) {
             // 解析图片。
             const img = this.images.resolve(image);
             // 失效：抛错（原生在 draw_vertices 里也是 L3）。
-            if (img === null) {
-                throw new Error(`[L3] draw_vertices: 图片句柄 ${image} 不存在`);
+            if (img === null || img.tex === null) {
+                throw new Error(`[L3] ${what}: 图片句柄 ${image} 不存在`);
             }
             // 记尺寸（内建变体的 UV 归一化要用）。
             texW = img.w;
             texH = img.h;
+            // 记纹理对象（D86：绘制项存纹理，不存句柄）。
+            tex = img.tex;
         }
         // 解析着色器状态：null = 内建变体；失效句柄在这里抛 L3。
         const shader = this.resolveDrawShader();
         // 是否 shader 模式。
         const shaderMode = shader !== null;
+        // 整批校验（有限值 + UV 越界）。
+        this.validateScriptVertices(verts, texW, texH, shaderMode, what);
         // 顶点变换。
-        const mapped: Vertex[] = verts.map((v) => {
+        const mapped: Vertex[] = verts.map((v, i) => {
             // shader 模式：像素直通；否则逻辑→窗口变换。
             const p = shaderMode ? { x: v.x, y: v.y } : this.toWindow(v.x, v.y);
-            // 顶点 z 恒 0（见方法注释）。
-            return { ...v, x: p.x, y: p.y, z: 0 };
+            // UV：非 shader 模式按纹理尺寸夹取（容差内夹、超差已在上面报错）。
+            let u = v.u;
+            let vv = v.v;
+            if (!shaderMode) {
+                // 再夹一次（纯函数，结果确定）。
+                const c = clampUvOrDefect(v.u, v.v, texW, texH);
+                // 上面已查过，这里必成功；失败只是防御。
+                if (c.ok) {
+                    u = c.u;
+                    vv = c.v;
+                }
+            }
+            // 顶点 z：draw_mesh 透传；其余入口写 0（见方法注释）。
+            return { ...v, x: p.x, y: p.y, z: keepZ ? v.z : 0, u, v: vv };
         });
         // 扇形展开成三角形列表；列表原样。
         const expanded: Vertex[] = [];
@@ -822,7 +911,7 @@ export class Renderer {
             layer,
             z,
             source: 1,
-            image,
+            tex,
             vertices: expanded,
             fan: false,
             sequence: this.sequence++,
@@ -865,14 +954,21 @@ export class Renderer {
     ///
     /// 【与 draw_image 的区别】引擎不查字体、不排版；这里只把
     ///   `x,y,w,h,u,v,uw,uh,color` 变成四边形，坐标按逻辑→窗口变换。
+    ///
+    /// 【事务性】先把全部图元校验完，再逐个收集（D85）。
     drawGlyphs(image: number, layer: number, z: number, flat: number[]): void {
         // 图片必须有效（0 = 白纹理）。
+        let texW = 1;
+        let texH = 1;
         if (image !== 0) {
             const img = this.images.resolve(image);
             // 失效：抛错（调用方按 L2/L3 处理）。
             if (img === null) {
                 throw new Error(`[L3] draw_glyphs: 图片句柄 ${image} 不存在`);
             }
+            // 记尺寸（UV 校验要用）。
+            texW = img.w;
+            texH = img.h;
         }
         // 每图元 9 个数。
         const per = 9;
@@ -884,7 +980,8 @@ export class Renderer {
         if (flat.length % per !== 0) {
             throw new Error(`[L3] draw_glyphs 的数组长度必须是 9 的倍数，got ${flat.length}`);
         }
-        // 逐图元收集。
+        // 先构出全部四边形（此时还不收集）。
+        const quads: Vertex[][] = [];
         for (let k = 0; k < flat.length; k += per) {
             // 取九个参数。
             const gx = flat[k];
@@ -897,14 +994,22 @@ export class Renderer {
             const guh = flat[k + 7];
             const gcolor = flat[k + 8];
             // 四边形（TL → TR → BR → BL；y 向上，矩形向下展开）。
-            const quad: Vertex[] = [
+            quads.push([
                 { x: gx, y: gy, z: 0, u: gu, v: gv, color: gcolor },
                 { x: gx + gw, y: gy, z: 0, u: gu + guw, v: gv, color: gcolor },
                 { x: gx + gw, y: gy - gh, z: 0, u: gu + guw, v: gv + guh, color: gcolor },
                 { x: gx, y: gy - gh, z: 0, u: gu, v: gv + guh, color: gcolor },
-            ];
-            // 交给共用收集（一个图元一个绘制项，与原生逐图元调用 draw_vertices 等价）。
-            this.collectScriptVertices(image, layer, z, quad, true);
+            ]);
+        }
+        // 是否 shader 模式（决定 UV 是否校验；失效句柄在这里就会抛）。
+        const shaderMode = this.resolveDrawShader() !== null;
+        // 整批预校验（有限值 + UV）。
+        for (const q of quads) {
+            this.validateScriptVertices(q, texW, texH, shaderMode, 'draw_glyphs');
+        }
+        // 校验全部通过后再逐个收集（一个图元一个绘制项，与原生逐图元调用 draw_vertices 等价）。
+        for (const q of quads) {
+            this.collectScriptVertices(image, layer, z, q, true, 'draw_glyphs', false);
         }
     }
 
@@ -938,7 +1043,7 @@ export class Renderer {
             color: 0xffffffff,
         }));
         // 交给共用收集。
-        this.collectScriptVertices(image, layer, z, quad, true);
+        this.collectScriptVertices(image, layer, z, quad, true, 'draw_quad', false);
     }
 
     /// 收集一次 draw_vertices。
@@ -948,7 +1053,32 @@ export class Renderer {
             return;
         }
         // 交给共用收集（校验 / 变换 / 展开 / 状态快照）。
-        this.collectScriptVertices(image, layer, z, verts, fan);
+        this.collectScriptVertices(image, layer, z, verts, fan, 'draw_vertices', false);
+    }
+
+    /// 收集一次 draw_mesh（三角形列表；D84）。
+    ///
+    /// 【与 draw_vertices 的区别】
+    ///   · 顶点数上限 65535（draw_vertices 是 32）；
+    ///   · 顶点 z **透传**（draw_vertices 写 0）⇒ 雾距离可以非零；
+    ///   · 拒绝自定义着色器状态（逐三角形走世界变换与 UV 钳制）。
+    drawMesh(image: number, layer: number, z: number, verts: Vertex[]): void {
+        // 拒绝自定义着色器（原生 reject_shader_state_("draw_mesh")）。
+        if (this.state.effectiveShader() !== 0) {
+            throw new Error(
+                '[L3] draw_mesh 不接受自定义着色器；先 wag.draw.set_state{shader=0}，或用 draw_vertices（像素坐标）',
+            );
+        }
+        // 上限防御（绑定层已查；这里防内部调用传错）。
+        if (verts.length > MESH_VERTEX_LIMIT) {
+            throw new Error(`[L3] draw_mesh 的顶点个数 ${verts.length} 超过上限 ${MESH_VERTEX_LIMIT}`);
+        }
+        // 不足 3 个：静默。
+        if (verts.length < 3) {
+            return;
+        }
+        // 三角形列表 + 保留顶点 z。
+        this.collectScriptVertices(image, layer, z, verts, false, 'draw_mesh', true);
     }
 
     /// 收集一个容器的四边形（emit_containers 用）。
@@ -1045,7 +1175,8 @@ export class Renderer {
             layer,
             z,
             source: 0,
-            image,
+            // 纹理对象（D86；容器图片解析成功 ⇒ tex 非空）。
+            tex: img.tex ?? this.whiteTex,
             vertices: verts,
             fan: false,
             sequence: this.sequence++,
@@ -1093,7 +1224,7 @@ export class Renderer {
         // 当前批的状态（与原生 pending_* 同形）。
         let batch: Vertex[] = [];
         let batchProgram: WebGLProgram | null = null;
-        let batchImage = -1;
+        let batchTex: WebGLTexture | null = null;
         let batchInvW = 1;
         let batchInvH = 1;
         let batchBlend = 0;
@@ -1110,10 +1241,8 @@ export class Renderer {
             if (batch.length === 0) {
                 return;
             }
-            // 选纹理（白纹理或图片注册表里的图片）。
-            const img = batchImage === 0 ? null : this.images.resolve(batchImage);
-            // 绑定纹理。
-            gl.bindTexture(gl.TEXTURE_2D, img?.tex ?? this.whiteTex);
+            // 绑定纹理（D86：绘制项存的是已解析的纹理对象，卸载后仍有效）。
+            gl.bindTexture(gl.TEXTURE_2D, batchTex ?? this.whiteTex);
             // 选程序：自定义着色器程序优先；否则按三维选内建变体。
             const program = batchProgram ?? this.variants[variantIndex(batchVColor, batchTexAlpha, batchFog.enabled)];
             gl.useProgram(program);
@@ -1203,7 +1332,7 @@ export class Renderer {
             const changed =
                 batch.length === 0 ||
                 program !== batchProgram ||
-                it.image !== batchImage ||
+                it.tex !== batchTex ||
                 it.invW !== batchInvW ||
                 it.invH !== batchInvH ||
                 it.blend !== batchBlend ||
@@ -1217,7 +1346,7 @@ export class Renderer {
             }
             // 更新当前批状态（缓冲区为空时也必须更新）。
             batchProgram = program;
-            batchImage = it.image;
+            batchTex = it.tex;
             batchInvW = it.invW;
             batchInvH = it.invH;
             batchBlend = it.blend;
@@ -1240,7 +1369,26 @@ export class Renderer {
         this.drawPhase = false;
         // 帧末回收：退役的着色器程序与绘制项（本帧已画完，可以删了）。
         this.flushRetiredShaders();
+        // 帧末回收：挂起的旧图片纹理（D86；卸载/覆盖延迟到本帧画完再生效）。
+        this.flushPendingDestroyTextures();
         this.items.length = 0;
+    }
+
+    /// 帧末销毁挂起的图片纹理（D86）。
+    ///
+    /// 【为什么必须在所有批画完之后】本帧已收集的绘制项持有纹理对象；
+    ///   提前删会让帧末的 bindTexture 绑到已删除纹理（静默黑图/白图）。
+    private flushPendingDestroyTextures(): void {
+        // 没有挂起：直接返回。
+        if (this.pendingDestroyTextures.length === 0) {
+            return;
+        }
+        // 逐个删除。
+        for (const tex of this.pendingDestroyTextures) {
+            this.gl.deleteTexture(tex);
+        }
+        // 清空队列。
+        this.pendingDestroyTextures.length = 0;
     }
 
     /// 按混合档设置固定功能混合状态（D77）。
@@ -1471,6 +1619,8 @@ export class Renderer {
         this.target = createRenderTarget(gl, this.target.w, this.target.h);
         // 退役表里的程序随上下文一起消失：直接清空。
         this.retiredShaders.length = 0;
+        // 挂起的旧纹理也随上下文一起消失：清空队列（D86）。
+        this.pendingDestroyTextures.length = 0;
         // 仍活动的自定义着色器：逐个重编译（句柄不变）。
         this.shaders.forEachActive((slot) => {
             // 重新编译片元并链接。
