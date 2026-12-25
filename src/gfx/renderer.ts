@@ -40,7 +40,7 @@ import type { FogState } from './draw-state';
 import { ShaderRegistry, RETIRED_SHADER_CAPACITY, SHADER_SLOT_CAPACITY } from './shader-registry';
 import { findVertexDefect, clampUvOrDefect, MESH_VERTEX_LIMIT } from './vertex-validate';
 import { framebufferBoxFor, fitInto } from '../space/rect';
-import { ImageRegistry } from '../image/image-registry';
+import { ImageRegistry, blitPixels } from '../image/image-registry';
 import type { FrameRect, ImageFilter } from '../image/image-registry';
 
 // -----------------------------------------------------------------------------
@@ -101,7 +101,9 @@ export interface DrawItem {
     ///
     /// 【为什么不是图片句柄】卸载 / 同名覆盖后句柄立即失效，但本帧已收集的
     ///   绘制项仍要画完；直接存纹理对象，帧末销毁纹理之前都有效。
-    tex: WebGLTexture;
+    /// 【为什么可为 null】上下文丢失期间登记的图片还没有纹理（D95），
+    ///   此时收集的绘制项在 endFrame 会因丢失标志被整体丢弃，不会用到它。
+    tex: WebGLTexture | null;
     /// 顶点列表。
     vertices: Vertex[];
     /// 是否用扇形三角化（true）还是三角形列表（false）。
@@ -205,6 +207,19 @@ export class Renderer {
     private retiredShaderWarned = false;
     /// 本帧挂起的待销毁纹理（D86：卸载/覆盖后活到帧末再删）。
     private pendingDestroyTextures: WebGLTexture[] = [];
+    /// 上下文是否处于丢失状态（D89）。
+    ///
+    /// 【丢失中】所有 GL 调用都跳过：帧循环已被停掉，正常情况下不会有人
+    ///   调 endFrame / present；这里再加一道闸，防止脚本或平台层在丢失
+    ///   期间误调 GL（会产生大量 GL 错误与噪音）。
+    private contextLost = false;
+    /// 上下文丢失回调（由 main.ts 注入：停循环 / 重启循环）。
+    ///
+    /// 【为什么用回调而不是在这里直接停】渲染器不知道 rAF 循环怎么停；
+    ///   “丢失 ⇒ 停循环”属于宿主接线（D89）。
+    private onContextLost: (() => void) | null = null;
+    /// 上下文恢复回调（重建完成后调用：重启循环）。
+    private onContextRestored: (() => void) | null = null;
     /// 本帧收集的绘制项。
     private items: DrawItem[] = [];
     /// 收集序号。
@@ -280,6 +295,10 @@ export class Renderer {
     }
 
     /// 创建并初始化渲染器。
+    ///
+    /// 【上下文丢失监听挂在这里】渲染器是 WebGL 上下文的唯一持有者，
+    ///   所以 `webglcontextlost` / `webglcontextrestored` 也由它接（D89）；
+    ///   宿主只需要通过 `setContextCallbacks` 收到“该停循环 / 该重启”的通知。
     static create(canvas: HTMLCanvasElement): Renderer {
         // 取 WebGL2 上下文。
         const gl = createContext(canvas);
@@ -288,7 +307,57 @@ export class Renderer {
             throw new Error('[L4] 无法创建 WebGL2 上下文');
         }
         // 构造渲染器。
-        return new Renderer(gl);
+        const renderer = new Renderer(gl);
+        // 监听上下文丢失：阻止默认行为（否则不会恢复）+ 标记 + 通知宿主停循环。
+        canvas.addEventListener('webglcontextlost', (ev) => {
+            // 必须 preventDefault，浏览器才会在之后触发 restored。
+            ev.preventDefault();
+            // 进入丢失状态并通知宿主。
+            renderer.handleContextLost();
+        });
+        // 监听上下文恢复：重建全部 GPU 资源 + 通知宿主重启循环。
+        canvas.addEventListener('webglcontextrestored', () => {
+            // 重建并通知宿主。
+            renderer.handleContextRestored();
+        });
+        // 返回。
+        return renderer;
+    }
+
+    /// 注入上下文丢失 / 恢复回调（宿主用来停 / 重启帧循环）。
+    setContextCallbacks(callbacks: { onLost?: () => void; onRestored?: () => void }): void {
+        // 保存回调（可以为空）。
+        this.onContextLost = callbacks.onLost ?? null;
+        this.onContextRestored = callbacks.onRestored ?? null;
+    }
+
+    /// 当前是否处于上下文丢失状态。
+    isContextLost(): boolean {
+        // 返回标志。
+        return this.contextLost;
+    }
+
+    /// 处理上下文丢失（监听器调用）。
+    ///
+    /// 【做什么】置丢失标志、通知宿主停循环；**不**在这里重建（要等 restored）。
+    private handleContextLost(): void {
+        // 置标志。
+        this.contextLost = true;
+        // 通知宿主。
+        this.onContextLost?.();
+    }
+
+    /// 处理上下文恢复（监听器调用）：重建资源后通知宿主。
+    ///
+    /// 【顺序】先重建（此时 GL 可用），清掉丢失标志，再通知宿主重启循环。
+    ///   这样宿主重启的第一帧看到的是完整可用的渲染器。
+    private handleContextRestored(): void {
+        // 重建 GPU 资源。
+        this.rebuildAfterContextLoss();
+        // 清掉丢失标志。
+        this.contextLost = false;
+        // 通知宿主重启循环。
+        this.onContextRestored?.();
     }
 
     /// 创建 present 的全屏四边形 VAO。
@@ -347,6 +416,10 @@ export class Renderer {
     ): void {
         // 取 gl。
         const gl = this.gl;
+        // 上下文丢失中：什么都不做（D95；帧循环已停，正常不会走到这里）。
+        if (this.contextLost) {
+            return;
+        }
         // 记录本帧的逻辑→窗口变换（收集顶点时用）。
         this.logicalToWindow = transform;
         // 确保内部目标尺寸正确。
@@ -469,11 +542,13 @@ export class Renderer {
         if (old !== null) {
             this.pendingDestroyTextures.push(old);
         }
-        // 创建纹理。
-        const tex = createTexture(this.gl, width, height, filter === 'nearest' ? this.gl.NEAREST : this.gl.LINEAR, pixels);
-        // 分配槽位并提交。
+        // 创建纹理（上下文丢失中：跳过，只登记 CPU 副本，等恢复时统一上传，D95）。
+        const tex = this.contextLost
+            ? null
+            : createTexture(this.gl, width, height, filter === 'nearest' ? this.gl.NEAREST : this.gl.LINEAR, pixels);
+        // 分配槽位并提交（保存 CPU 副本，D91）。
         const slot = this.images.allocSlot();
-        return this.images.commit(slot, name, width, height, tex, filter);
+        return this.images.commit(slot, name, width, height, tex, filter, pixels.slice());
     }
 
     /// 销毁一张图片（字体图集页卸载用）。
@@ -492,12 +567,14 @@ export class Renderer {
         if (old !== null) {
             this.pendingDestroyTextures.push(old);
         }
-        // 创建新纹理（过滤按参数）。
-        const tex = createTexture(this.gl, width, height, filter === 'nearest' ? this.gl.NEAREST : this.gl.LINEAR, pixels);
+        // 创建新纹理（过滤按参数；上下文丢失中跳过上传，D95）。
+        const tex = this.contextLost
+            ? null
+            : createTexture(this.gl, width, height, filter === 'nearest' ? this.gl.NEAREST : this.gl.LINEAR, pixels);
         // 分配槽位。
         const slot = this.images.allocSlot();
-        // 提交。
-        return this.images.commit(slot, name, width, height, tex, filter);
+        // 提交（保存 CPU 副本，D91）。
+        return this.images.commit(slot, name, width, height, tex, filter, pixels.slice());
     }
 
     /// 从最近一次快照（CPU 副本）裁切一块，建成带名字的图片，返回句柄。
@@ -654,11 +731,25 @@ export class Renderer {
     updateImageRegion(handle: number, x: number, y: number, w: number, h: number, rgba: Uint8Array): boolean {
         // 取资源。
         const s = this.images.resolve(handle);
-        // 失效 / 没有纹理 / 尺寸非正 / 越界：失败。
-        if (s === null || s.tex === null || !(w > 0) || !(h > 0)) {
+        // 失效 / 尺寸非正 / 越界：失败。
+        if (s === null || !(w > 0) || !(h > 0)) {
             return false;
         }
         if (x < 0 || y < 0 || x + w > s.w || y + h > s.h) {
+            return false;
+        }
+        // 上下文丢失中：只更新 CPU 副本（D95；不碰 GL，等恢复时统一上传）。
+        if (this.contextLost) {
+            // 有 CPU 副本就同步写入。
+            if (s.pixels !== null) {
+                // 写一块（纯函数，见 image-registry.ts）。
+                blitPixels(s.pixels, s.w, x, y, w, h, rgba);
+            }
+            // 当作成功（恢复后会补传）。
+            return true;
+        }
+        // 没有纹理（理论上只有丢失期间会出现）：失败。
+        if (s.tex === null) {
             return false;
         }
         // 绑定纹理并做 texSubImage2D。
@@ -666,6 +757,11 @@ export class Renderer {
         gl.bindTexture(gl.TEXTURE_2D, s.tex);
         gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, h, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
         gl.bindTexture(gl.TEXTURE_2D, null);
+        // 同步更新 CPU 副本（D91：重建时用完整副本重传，不能丢增量更新）。
+        if (s.pixels !== null) {
+            // 写一块（纯函数）。
+            blitPixels(s.pixels, s.w, x, y, w, h, rgba);
+        }
         // 成功。
         return true;
     }
@@ -843,19 +939,21 @@ export class Renderer {
         // 图片尺寸（image=0 时 1×1）与纹理对象。
         let texW = 1;
         let texH = 1;
-        let tex: WebGLTexture = this.whiteTex;
+        let tex: WebGLTexture | null = this.whiteTex;
         // 校验图片。
         if (image !== 0) {
             // 解析图片。
             const img = this.images.resolve(image);
             // 失效：抛错（原生在 draw_vertices 里也是 L3）。
-            if (img === null || img.tex === null) {
+            //   注意：上下文丢失期间登记、尚未上传的图片 tex 为 null，
+            //   这不算失效（句柄仍有效，D95）。
+            if (img === null) {
                 throw new Error(`[L3] ${what}: 图片句柄 ${image} 不存在`);
             }
             // 记尺寸（内建变体的 UV 归一化要用）。
             texW = img.w;
             texH = img.h;
-            // 记纹理对象（D86：绘制项存纹理，不存句柄）。
+            // 记纹理对象（D86：绘制项存纹理，不存句柄；丢失中可为 null）。
             tex = img.tex;
         }
         // 解析着色器状态：null = 内建变体；失效句柄在这里抛 L3。
@@ -1175,7 +1273,8 @@ export class Renderer {
             layer,
             z,
             source: 0,
-            // 纹理对象（D86；容器图片解析成功 ⇒ tex 非空）。
+            // 纹理对象（D86；上下文丢失期间登记的图片 tex 为 null，
+            //   本帧的 endFrame 会因丢失标志整体丢弃，不会用到）。
             tex: img.tex ?? this.whiteTex,
             vertices: verts,
             fan: false,
@@ -1206,6 +1305,12 @@ export class Renderer {
     ///   UV 归一化倒数、混合、顶点色模式、纹理 alpha、雾、shader_params。
     ///   任一变化都先 flush 已攒的批。
     endFrame(): void {
+        // 上下文丢失中：丢弃本帧绘制项并返回（D95；不调任何 GL）。
+        if (this.contextLost) {
+            this.items.length = 0;
+            this.drawPhase = false;
+            return;
+        }
         // 取 gl。
         const gl = this.gl;
         // 稳定排序（相等键保持收集序 = 后收集的在后 = 在上）。
@@ -1515,6 +1620,10 @@ export class Renderer {
 
     /// Present：内部目标 → 默认帧缓冲（letterbox / stretch）。
     presentFrame(presentMode: 'letterbox' | 'stretch', presentFilter: 'nearest' | 'linear'): void {
+        // 上下文丢失中：什么都不做（D95）。
+        if (this.contextLost) {
+            return;
+        }
         // 取 gl。
         const gl = this.gl;
         // 解绑内部目标，绑默认帧缓冲。
@@ -1575,6 +1684,10 @@ export class Renderer {
         if (!this.snapshotRequested) {
             return;
         }
+        // 上下文丢失中：保留请求，等恢复后的第一帧再读（D94）。
+        if (this.contextLost) {
+            return;
+        }
         // 取 gl。
         const gl = this.gl;
         // 读输出尺寸。
@@ -1628,6 +1741,28 @@ export class Renderer {
             // 换上新程序与新 uniform 位置。
             slot.program = program;
             slot.uniforms = this.locateCustomUniforms(program);
+        });
+        // 仍活动的图片：逐个用 CPU 副本重新上传（D91；句柄不变）。
+        this.images.forEachActive((slot) => {
+            // 没有 CPU 副本（旧数据 / 测试用假图）：无法重建，标为不可用。
+            if (slot.pixels === null) {
+                // 置空：之后 getImage / 绘制会按“失效”处理（不静默画错）。
+                slot.tex = null;
+                return;
+            }
+            // 重新上传（失败 ⇒ 标为不可用，不抛：重建不应该因为一张图失败而中断）。
+            try {
+                slot.tex = createTexture(
+                    gl,
+                    slot.w,
+                    slot.h,
+                    slot.filter === 'nearest' ? gl.NEAREST : gl.LINEAR,
+                    slot.pixels,
+                );
+            } catch {
+                // 上传失败：标为不可用。
+                slot.tex = null;
+            }
         });
     }
 

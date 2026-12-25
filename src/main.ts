@@ -180,6 +180,8 @@ async function main(): Promise<void> {
     // ---- rAF 循环 ----
     // 是否在运行（隐藏标签页时停）。
     let running = true;
+    // 是否因上下文丢失而停（D89：与“隐藏标签页”分开记，恢复时只重启这一种）。
+    let contextLost = false;
     // 请求下一帧。
     const tick = (nowMs: number): void => {
         // 不在运行：停止。
@@ -202,15 +204,36 @@ async function main(): Promise<void> {
     // 启动循环。
     requestAnimationFrame(tick);
 
+    // 上下文丢失 / 恢复：停 / 重启循环（D89）。
+    renderer.setContextCallbacks({
+        onLost: () => {
+            // 记下原因并停循环（不跑钩子、不推进帧）。
+            contextLost = true;
+            running = false;
+            engine.log.warn('render', 'WebGL 上下文丢失：已停止帧循环，等待恢复', Date.now());
+        },
+        onRestored: () => {
+            // 重建已完成（Renderer 里做的）：重启循环。
+            contextLost = false;
+            engine.log.record('render', 'WebGL 上下文已恢复：重建完成，重启帧循环', Date.now());
+            // 只在与“隐藏标签页”不冲突时重启。
+            if (!document.hidden) {
+                host.pipeline.resetRateBase();
+                running = true;
+                requestAnimationFrame(tick);
+            }
+        },
+    });
+
     // 页面可见性变化：隐藏时停循环，恢复时重置节拍基准（D30）。
     document.addEventListener('visibilitychange', () => {
         if (document.hidden) {
             // 隐藏：暂停循环。
             running = false;
         } else {
-            // 恢复：重置节拍基准并重启循环。
+            // 恢复：重置节拍基准并重启循环（上下文仍丢失时不重启）。
             host.pipeline.resetRateBase();
-            running = true;
+            running = !contextLost;
             requestAnimationFrame(tick);
         }
     });
