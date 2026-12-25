@@ -410,6 +410,8 @@ export class EngineHost {
             // 写一行。
             d.writePool(rows);
         }
+        // 帧末把待写刷到落盘（MEMFS sink 的追加是攒批的；D99）。
+        d.flush();
     }
 
     /// 上一次写 pool_log 的帧号（避免暂停帧重复写）。

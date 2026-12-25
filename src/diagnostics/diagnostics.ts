@@ -300,6 +300,8 @@ export function formatSessionJson(
 export interface DiagnosticSink {
     /// 写一个文件（覆盖或追加由实现决定；这里只有追加与覆盖两种）。
     writeFile(relativePath: string, text: string, mode: 'append' | 'overwrite'): void;
+    /// 把缓冲的待写内容落盘（可选；没有实现就当已同步）。
+    flush?(): void;
 }
 
 /// 诊断导出器：持有开关、会话、缓冲与落盘接口。
@@ -418,6 +420,12 @@ export class Diagnostics {
         this.sink?.writeFile('debug/pool_log.jsonl', line, 'append');
     }
 
+    /// 把待写内容刷到落盘（帧末调用；MEMFS sink 的追加是攒批的）。
+    flush(): void {
+        // 转发给 sink（没有 flush 的 sink 忽略）。
+        this.sink?.flush?.();
+    }
+
     /// 读内存缓冲（导出用）。
     snapshot(): {
         session: string | null;
@@ -435,12 +443,17 @@ export class Diagnostics {
     }
 
     /// 三类 JSONL 拼成文本（导出用）。
+    ///
+    /// 【先 flush】MEMFS sink 的追加是攒批的；导出前必须把待写刷掉，
+    ///   否则导出的文本会缺最后一段（与文件里的不一致）。
     files(): {
         'session.json': string;
         'errors.jsonl': string;
         'perf_log.jsonl': string;
         'pool_log.jsonl': string;
     } {
+        // 先刷待写。
+        this.flush();
         // 返回拼好的文本。
         return {
             'session.json': this.sessionText ?? '',
