@@ -60,6 +60,56 @@ export interface ImageSlot<T> {
     ay: number;
     /// 过滤方式。
     filter: ImageFilter;
+    /// CPU 像素副本（RGBA8，自上而下；上下文丢失重建时重传用，D91）。
+    ///
+    /// 【为什么保存】WebGL 上下文丢失后纹理对象全部失效，只能从 CPU 副本
+    ///   重新上传；不保存就只能让图片失效（与 D46“句柄保持稳定”冲突）。
+    /// 【内存】1024×1024 的图集页 = 4 MB；图片族容量 1024，理论上限很大，
+    ///   实际工程里图片不多；后续若内存吃紧，可只对可重载的图片保存或按需释放。
+    pixels: Uint8Array | null;
+}
+
+/// 把一块 RGBA8 像素写入 CPU 镜像（D91：updateImageRegion 的增量要同步进副本）。
+///
+/// 【为什么抽成纯函数】渲染器的 updateImageRegion 与“上下文丢失期间的增量更新”
+///   两处都要做同一件事；抽出来只有一份，且能在 Node 里测。
+///
+/// @param dst     目标像素（整张图，RGBA8，自上而下）
+/// @param dstW    目标宽（像素）
+/// @param x       目标左上 x
+/// @param y       目标左上 y
+/// @param w       块宽
+/// @param h       块高
+/// @param src     源像素（w×h，RGBA8，自上而下）
+/// @returns 是否写入（尺寸不符时 false，不写半截）
+export function blitPixels(
+    dst: Uint8Array,
+    dstW: number,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    src: Uint8Array,
+): boolean {
+    // 尺寸必须匹配（否则是调用方数据矛盾，不做部分写入）。
+    if (!(w > 0) || !(h > 0) || src.length !== w * h * 4) {
+        return false;
+    }
+    // 目标必须装得下。
+    if (x < 0 || y < 0 || x + w > dstW || dst.length < dstW * (y + h) * 4) {
+        return false;
+    }
+    // 逐行拷贝。
+    for (let row = 0; row < h; row++) {
+        // 目标偏移。
+        const dstOff = ((y + row) * dstW + x) * 4;
+        // 源偏移。
+        const srcOff = row * w * 4;
+        // 拷一行。
+        dst.set(src.subarray(srcOff, srcOff + w * 4), dstOff);
+    }
+    // 成功。
+    return true;
 }
 
 /// 图片注册表。
@@ -202,6 +252,7 @@ export class ImageRegistry<T> {
         s.ax = 0;
         s.ay = 0;
         s.filter = 'nearest';
+        s.pixels = null;
         // 代数 +1：旧句柄立即失效。
         s.gen += 1;
         // 归还空闲表（后进先出）。
@@ -239,6 +290,7 @@ export class ImageRegistry<T> {
             ax: 0,
             ay: 0,
             filter: 'nearest',
+            pixels: null,
         });
         // 返回槽位号。
         return index;
@@ -247,13 +299,17 @@ export class ImageRegistry<T> {
     /// 把一张图片提交进槽位，返回句柄。
     ///
     /// 【前置条件】槽位已由 allocSlot 分配且当前不在用。
+    /// 【pixels】CPU 副本（上下文丢失重建用，D91）；旧调用方可省略。
+    /// 【tex 可为 null】上下文丢失期间登记图片时不创建纹理（D95），
+    ///   恢复后由重建流程按 CPU 副本上传。
     commit(
         slotIndex: number,
         name: string,
         width: number,
         height: number,
-        tex: T,
+        tex: T | null,
         filter: ImageFilter,
+        pixels: Uint8Array | null = null,
     ): number {
         // 取槽位。
         const s = this.slots[slotIndex];
@@ -268,6 +324,7 @@ export class ImageRegistry<T> {
         s.h = height;
         s.tex = tex;
         s.filter = filter;
+        s.pixels = pixels;
         // 复用槽位时清掉旧帧表与锚点（原生同一条：否则查询会说谎）。
         s.frames = [];
         s.ax = 0;
@@ -276,6 +333,21 @@ export class ImageRegistry<T> {
         this.byName.set(name, slotIndex);
         // 返回句柄。
         return this.makeHandle(slotIndex, s);
+    }
+
+    /// 遍历所有活动槽位（上下文丢失重建用，D90）。
+    ///
+    /// 【回调不得修改槽位的 used/name/gen】只应写 `tex` / `pixels` 等 GPU 侧字段。
+    forEachActive(fn: (slot: ImageSlot<T>, index: number) => void): void {
+        // 逐槽位。
+        for (let i = 0; i < this.slots.length; i++) {
+            // 取槽位。
+            const s = this.slots[i];
+            // 只处理活动的。
+            if (s.used) {
+                fn(s, i);
+            }
+        }
     }
 
     /// 提交失败时的回滚：把刚分配的槽位还回空闲表（不改代数）。

@@ -142,4 +142,38 @@ describe('ImageRegistry', () => {
         reg.unloadByName('img0');
         expect(() => reg.allocSlot()).not.toThrow();
     });
+
+    it('keeps the CPU pixel copy and iterates active slots', () => {
+        const reg = new ImageRegistry<number>();
+        // 提交一张带 CPU 副本的图。
+        const pixels = new Uint8Array(4 * 4 * 4);
+        pixels[0] = 7;
+        const slot = reg.allocSlot();
+        const handle = reg.commit(slot, 'hero', 4, 4, 1, 'linear', pixels);
+        // 副本被保存（不是同一引用也没关系，内容相同）。
+        const s = reg.resolve(handle);
+        expect(s?.pixels).not.toBeNull();
+        expect(s?.pixels?.[0]).toBe(7);
+        // 遍历只看到活动槽位。
+        const seen: string[] = [];
+        reg.forEachActive((slot2) => seen.push(slot2.name));
+        expect(seen).toEqual(['hero']);
+        // 卸载后副本被清掉、遍历为空。
+        reg.unloadHandle(handle);
+        expect(reg.forEachActive(() => {})).toBeUndefined();
+        const seen2: string[] = [];
+        reg.forEachActive((slot2) => seen2.push(slot2.name));
+        expect(seen2).toEqual([]);
+    });
+
+    it('accepts a null texture while the context is lost', () => {
+        const reg = new ImageRegistry<number>();
+        // 上下文丢失期间登记：tex 可以为 null（D95）。
+        const slot = reg.allocSlot();
+        const handle = reg.commit(slot, 'hero', 4, 4, null, 'nearest', new Uint8Array(4 * 4 * 4));
+        // 句柄有效、尺寸可查。
+        expect(reg.resolve(handle)?.name).toBe('hero');
+        expect(reg.size(handle)).toEqual({ w: 4, h: 4 });
+        expect(reg.resolve(handle)?.tex).toBeNull();
+    });
 });
