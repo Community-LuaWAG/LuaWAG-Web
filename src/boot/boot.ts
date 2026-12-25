@@ -43,6 +43,11 @@ import { FontDecoder } from '../text/font-decoder';
 import { FontLibrary } from '../text/font';
 import { openWag } from '../lua/bind';
 import type { Renderer } from '../gfx/renderer';
+import { DEFAULT_SESSION_INFO, levelName } from '../diagnostics/diagnostics';
+import { MemFsDiagnosticSink } from '../diagnostics/memfs-sink';
+import type { MemFsLike } from '../diagnostics/memfs-sink';
+import { setDiagnosticRecorder, subjectOf } from '../error/error';
+import { setUncaughtErrorRecorder } from '../lua/state';
 
 /// 虚拟安装根。
 export const INSTALL_ROOT = '/game';
@@ -89,6 +94,11 @@ export interface BootDecoders {
 export interface BootOptions extends BootDecoders {
     /// 已创建的渲染器（可选；浏览器入口传）。
     renderer?: Renderer;
+    /// 是否开启诊断 JSONL 导出（D96；默认关）。
+    ///
+    /// 【为什么是启动期选项】与原生 `--diagnostics` 一样是“本次运行的性质”：
+    ///   开一半的导出比没有更误导（原生 diagnostics.hpp 的原话）。
+    diagnostics?: boolean;
 }
 
 /// 启动引擎：建状态、装 API、挂内容、跑引导脚本。
@@ -105,6 +115,42 @@ export async function boot(wasmUri: string, provider: ContentProvider, options?:
     if (options?.renderer !== undefined) {
         engine.renderer = options.renderer;
     }
+    // 2.2) 错误架构的诊断钩子（D100）：failBoundary / failInternal 抛错前写一行。
+    //
+    // 【为什么钩子可以先挂】诊断导出器默认关闭，钩子里的 writeError 在
+    //   关闭时是空操作；真正开启在挂完内容之后（见 4.5）。
+    setDiagnosticRecorder((value, level) => {
+        // 只有开启时才写（writeError 内部也会判开关）。
+        engine.diagnostics.writeError(
+            {
+                level: levelName(level),
+                cls: value.cls ?? 'script_error',
+                where: value.where ?? '',
+                got: value.got ?? '',
+                want: value.want ?? '',
+                sentence: subjectOf(value),
+                file: null,
+                line: null,
+            },
+            Date.now(),
+        );
+    });
+    // 2.3) 未捕获错误的诊断钩子（D100）：LuaState.doStringSync/doFileSync 的捕获点。
+    setUncaughtErrorRecorder((level, where, message) =>
+        engine.diagnostics.writeError(
+            {
+                level,
+                cls: level === 'raise' ? 'boundary_validation' : 'script_error',
+                where,
+                got: '',
+                want: '',
+                sentence: message,
+                file: null,
+                line: null,
+            },
+            Date.now(),
+        ),
+    );
     // 2.5) 有解码器地址就异步初始化（D12：异步只发生在 JS 编排层）。
     if (options?.ogg !== undefined) {
         engine.ogg = await OggDecoder.create(options.ogg);
@@ -131,6 +177,19 @@ export async function boot(wasmUri: string, provider: ContentProvider, options?:
         const content = await provider.read(entry.source);
         // 挂到虚拟根下（mountFile 同时接受字符串与 ArrayBufferView）。
         lua.mountFile(`${INSTALL_ROOT}/${entry.virtual}`, content);
+    }
+    // 4.5) 诊断导出（D96 / D99）：在挂完内容之后开启。
+    //
+    // 【为什么必须在挂内容之后】MEMFS 的 `/game` 目录是挂第一个文件时由
+    //   wasmoon 顺带建出来的；在那之前 mkdir('/game/debug') 会因父目录不存在
+    //   而失败（实测：boot 抛 No such file or directory）。
+    if (options?.diagnostics === true) {
+        // 取 wasmoon 的 FS。
+        const fs = (lua.api.module as unknown as { FS: MemFsLike }).FS;
+        // 挂 sink。
+        engine.diagnostics.setSink(new MemFsDiagnosticSink(fs, INSTALL_ROOT));
+        // 开启会话（写 session.json）。
+        engine.diagnostics.beginSession(DEFAULT_SESSION_INFO, 0, Date.now());
     }
     // 5) 在全局 wag 表上注册所有 API。
     openWag(api.luaCtx);

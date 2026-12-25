@@ -138,13 +138,32 @@ async function main(): Promise<void> {
     // 先建渲染器：on_game_init（在 boot 里执行）就会加载图片 / 字体，
     // 那时渲染器必须已经在（否则报“渲染器尚未创建”）。
     const renderer = Renderer.create(canvas);
+    // 诊断开关（D96）：URL 查询参数 `?diagnostics=1`（或 `#diagnostics`）。
+    // 默认关；关掉时不建目录、不写文件。
+    const diagParam = new URLSearchParams(window.location.search).get('diagnostics');
+    const diagnostics = diagParam === '1' || diagParam === 'true' || window.location.hash === '#diagnostics';
     // 启动（异步部分）；带上三个同步解码器的模块地址与渲染器。
     const { lua, engine } = await boot(wasmUri, bundleContentProvider(), {
         ogg: oggModuleUrl,
         image: imageModuleUrl,
         font: fontModuleUrl,
         renderer,
+        diagnostics,
     });
+    // 导出入口（D99）：供冒烟与人工在控制台读取诊断文本。
+    //
+    // 【为什么挂在 window 上】浏览器没有原生那种“直接看 debug/ 目录”的路径；
+    //   这一步只是把内存缓冲/ MEMFS 内容交出去，不做自动下载、不做持久化。
+    (window as unknown as { __luawagDiagnostics?: unknown }).__luawagDiagnostics = {
+        // 三类 JSONL 与 session.json 的文本。
+        files: () => engine.diagnostics.files(),
+        // 是否开启。
+        enabled: () => engine.diagnostics.isEnabled(),
+        // 会话 id。
+        session: () => engine.diagnostics.sessionId(),
+        // 快照（内存缓冲）。
+        snapshot: () => engine.diagnostics.snapshot(),
+    };
     // 建音频设备（失败 ⇒ 静音模式，不终止）。
     let audioDevice: BrowserAudioDevice | null = null;
     try {

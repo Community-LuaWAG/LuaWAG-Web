@@ -15,6 +15,7 @@
 // =============================================================================
 
 import { Logger } from '../log/log';
+import { Diagnostics } from '../diagnostics/diagnostics';
 import { EngineStateMachine } from './state';
 import type { Rect } from '../space/rect';
 import { Viewport } from '../space/rect';
@@ -41,6 +42,8 @@ export type FullscreenMode = 'none' | 'borderless' | 'exclusive';
 export class Engine {
     /// 日志器。
     public readonly log = new Logger();
+    /// 诊断导出器（默认关闭；D96）。
+    public readonly diagnostics = new Diagnostics();
     /// 状态机（暂停源、目标帧率、退出请求）。
     public readonly state = new EngineStateMachine();
     /// 视口（render 矩形 + 策略 + 派生变换）。
