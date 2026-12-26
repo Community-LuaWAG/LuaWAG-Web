@@ -74,8 +74,8 @@ export function installFailApi(ctx: ApiContext): void {
                 return luaFail(lc, text);
             }
             if (level === Severity.Terminate) {
-                // L4：请求引擎终止（停止帧循环 + 错误界面）。
-                ctx.engine.state.requestExit();
+                // L4：请求引擎致命终止（D106：停帧循环 + 错误页；不再复用优雅退出的 requestExit）。
+                ctx.engine.state.requestFatal(text);
                 // 记 L4 日志。
                 ctx.engine.log.terminate('script', text, ctx.now());
                 // 诊断导出：写一行 errors.jsonl 的 terminate（D100）。

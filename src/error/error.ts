@@ -237,8 +237,8 @@ export function failBoundary(e: ErrorValue): never {
 
 /// 内部不变量被破坏（L4）：浏览器内转为停止帧循环。
 ///
-/// 【诊断导出（D100）】L4 在抛出处写 `terminate` 行（原生 `fail_host` 也是
-///   在终止前写，不依赖捕获点）。
+/// 【诊断导出（D100）】L4 的 terminate 行统一在 reportFatal 里写（D106）：
+///   这里、桥接层、`wag.fail{level=4}` 都走同一条路，避免多处各写一份。
 export function failInternal(message: string): never {
     // 内部不变量固定走 L4。
     const value: ErrorValue = {
@@ -246,8 +246,8 @@ export function failInternal(message: string): never {
         level: Severity.Terminate,
         sentence: message,
     };
-    // 诊断记录（terminate 行；门禁关闭时是空操作）。
-    recordDiagnosticError(value);
+    // 统一上报：诊断行 + 引擎层致命标记（D106）。
+    reportFatal(value);
     // 抛出。
     throw new WagError(value);
 }
@@ -285,6 +285,40 @@ function recordDiagnosticError(value: ErrorValue): void {
     const level = value.level ?? classSeverity(value.cls ?? ErrorClass.ScriptError);
     // 交给钩子。
     diagnosticRecorder(value, level);
+}
+
+// -----------------------------------------------------------------------------
+//  致命错误（L4）回调（D106）
+// -----------------------------------------------------------------------------
+
+/// 致命错误回调：引擎层用它把 L4 转成“停帧循环 + 记日志”。
+///
+/// 【为什么要有它】`failInternal` 在容器层与绑定层都会调用，那里拿不到引擎；
+///   而 Web 端的 L4 落点是“停 rAF + 显示错误页”，需要引擎状态机。
+///   与诊断钩子同型：由 boot 注入，未注入时只保留抛出行为。
+export type FatalHandler = (value: ErrorValue, level: Severity) => void;
+
+/// 当前致命回调（null = 未注入）。
+let fatalHandler: FatalHandler | null = null;
+
+/// 注入致命回调。
+export function setFatalHandler(fn: FatalHandler | null): void {
+    // 保存。
+    fatalHandler = fn;
+}
+
+/// 上报一条致命错误：写诊断行 + 通知引擎层（D106）。
+///
+/// 【只在这里做两件事】诊断行交给 recordDiagnosticError（与 D100 同一个落点）；
+///   引擎层的“停循环”由注入的回调完成。两者都不写日志，日志由回调写。
+export function reportFatal(value: ErrorValue): void {
+    // 诊断行（terminate 行；门禁关闭时是空操作）。
+    recordDiagnosticError(value);
+    // 通知引擎层（未注入时什么都不做，仍会由抛出点抛出）。
+    if (fatalHandler !== null) {
+        // 级别缺省按类别推导，与错误行为同一条决策表。
+        fatalHandler(value, value.level ?? classSeverity(value.cls ?? ErrorClass.ScriptError));
+    }
 }
 
 // -----------------------------------------------------------------------------

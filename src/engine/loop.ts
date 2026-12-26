@@ -26,6 +26,8 @@ import type { InputEvent } from '../platform/input-event';
 import { makeRect } from '../space/rect';
 import type { Engine as EngineType } from './engine';
 import { POOL_LOG_INTERVAL_FRAMES } from '../diagnostics/diagnostics';
+import { ClassCallback } from '../container/pool';
+import { ErrorClass, Severity, WagError } from '../error/error';
 
 /// 记一条 L2 日志（碰撞回调失败用）。
 function engLogWarn(engine: EngineType, message: string): void {
@@ -73,12 +75,20 @@ export class HookCaller {
         pushTable(this.lc, info ?? {});
         // pcall（1 参 0 返回；errfunc=0）。
         const rc = api.lua_pcall(L, 1, 0, 0);
-        // 失败：取错误文本、恢复栈、记 L2。
+        // 失败：取错误文本、恢复栈、记日志。
         if (rc !== 0) {
             // 取栈顶错误。
             const msg = api.lua_type(L, -1) === 4 ? api.lua_tostring(L, -1) : '(非字符串错误)';
             // 恢复栈。
             api.lua_settop(L, base);
+            // L4 文本：抛出处已经写过 terminate 行（D106），这里不重复写诊断，
+            //   按 L4 记日志（而不是 L2“脚本钩子执行出错”）。
+            if (msg.startsWith('[L4]')) {
+                // 记 L4 日志（若注入了 terminate 日志器）。
+                this.logTerminate(`脚本钩子执行出错（${name}）：${msg}`);
+                // 返回失败。
+                return false;
+            }
             // 诊断导出：捕获点落盘（D100）。
             //
             // 【与原生同一条 E11】钩子里的 pcall 失败 = 脚本自己没接住：
@@ -102,6 +112,30 @@ export class HookCaller {
         if (this.logger !== null) {
             this.logger(message);
         }
+    }
+
+    /// 记一条 L4 日志（钩子里逃出的 L4 文本）。
+    ///
+    /// 【为什么单独一个回调】HookCaller 只有 L2 的日志回调；L4 要按 L4 记
+    ///   （控制台 error + 环形缓冲的 terminate 级），不能降级成 L2。
+    private logTerminate(message: string): void {
+        // 没有注入：退回 L2 回调（至少留痕）。
+        if (this.terminateLogger !== null) {
+            // 按 L4 记。
+            this.terminateLogger(message);
+        } else {
+            // 退回 L2。
+            this.logL2(message);
+        }
+    }
+
+    /// L4 日志回调（由引擎注入）。
+    private terminateLogger: ((message: string) => void) | null = null;
+
+    /// 注入 L4 日志回调。
+    setTerminateLogger(fn: (message: string) => void): void {
+        // 保存。
+        this.terminateLogger = fn;
     }
 
     /// 记录一次钩子 pcall 失败（D100 的捕获点落盘）。
@@ -160,6 +194,8 @@ export class EngineHost {
         // 建钩子调用器并注入日志。
         this.hooks = new HookCaller(lua);
         this.hooks.setLogger((m) => engine.log.warn('script', m, Date.now()));
+        // L4 日志：按 L4 记（不能降级成 L2）。
+        this.hooks.setTerminateLogger((m) => engine.log.terminate('script', m, Date.now()));
         // 捕获点落盘（D100）：钩子 pcall 失败时按 [L3] 前缀分 raise / warn。
         this.hooks.setDiagErrorLogger((level, hook, message) =>
             engine.diagnostics.writeError(
@@ -350,24 +386,90 @@ export class EngineHost {
                 }
                 // 更新尺寸（输出尺寸由平台层维护）。
             },
-            // 帧末收尾：诊断导出（perf 逐帧、pool 每 60 帧；D101 / D102）。
+            // 帧末收尾：回收 → del 派发 → 诊断导出（D103 / D104）。
             //
-            // 【为什么在这里而不是 present】present 在休眠/无窗口时被跳过，
-            //   而原生是每帧无条件写 perf（暂停帧也写）；帧管线最后无条件调本钩子。
+            // 【顺序（与原生 time/frame.cpp 一致）】
+            //   present → recycle_dead → del 派发 → perf_log / pool_log。
+            // 【为什么回收必须在 present 之后】R24.3：本帧画面已提交，回收只影响
+            //   下一帧看到的空闲槽；放在 present 之前会让本帧渲染看到被回收的槽。
+            // 【为什么诊断在最后】D101 的 containers 是“回收后真实存在的对象数”。
             frameEnd: (fs) => {
-                // 更新帧号。
+                // 1) 帧末回收：dead 槽回空闲表、代号推进（R21.2）。
+                this.engine.containers.recycleDead();
+                // 2) 对声明了 del 位的类派发 del（R24.3）。
+                this.dispatchDel();
+                // 3) 诊断导出（关闭时是空操作）。
                 this.engine.diagnostics.setFrame(fs.frameCount);
-                // 写诊断行（关闭时是空操作）。
+                // 写诊断行。
                 this.writeDiagnostics(fs, this.renderer);
             },
         };
     }
 
+    /// 帧末 del 派发（D104）。
+    ///
+    /// 【规则（R24.3 / R24.1）】
+    ///   · 只对“del 位存在”的类派发；
+    ///   · 没有分派器时整轮跳过（原生 has_dispatcher 分支，不刷屏）；
+    ///   · 每次派发传 4 个参数 `("del", handle, 0, 0)`，pcall 失败记 L2 后继续。
+    private dispatchDel(): void {
+        // 取回收记录与类表。
+        const records = this.engine.containers.recycledRecords();
+        // 没有回收记录：不派发。
+        if (records.length === 0) {
+            return;
+        }
+        // 分派器未安装：跳过（原生同分支）。
+        const ref = this.engine.dispatcherRef;
+        if (ref === null) {
+            return;
+        }
+        // 取 Lua API 与状态。
+        const api = this.lua.api;
+        const L = this.lua.L;
+        // 类表。
+        const classes = this.engine.containers.classRegistry();
+        // 逐条回收记录。
+        for (const r of records) {
+            // 类没有 del 位：跳过（R26：无回调的类不付这个成本）。
+            if (!classes.has(r.classId, ClassCallback.Del)) {
+                continue;
+            }
+            // 记录栈顶（失败时恢复）。
+            const base = api.lua_gettop(L);
+            // 取分派器函数。
+            api.lua_rawgeti(L, -10000, ref);
+            // 分派器不是函数：记 L2 并继续（不因一条回收记录停掉整轮）。
+            if (api.lua_type(L, -1) !== 6) {
+                // 恢复栈。
+                api.lua_settop(L, base);
+                // 记 L2。
+                engLogWarn(this.engine, '分派器不是函数（del 派发）');
+                continue;
+            }
+            // 参数：kind / handle / a / b（与原生 call_dispatcher 的 4 参一致）。
+            api.lua_pushstring(L, 'del');
+            api.lua_pushnumber(L, r.handle);
+            api.lua_pushnumber(L, 0);
+            api.lua_pushnumber(L, 0);
+            // pcall（4 参 0 返回）。
+            const rc = api.lua_pcall(L, 4, 0, 0);
+            // 失败：取错误文本、记 L2，继续下一条。
+            if (rc !== 0) {
+                // 取错误文本。
+                const msg = api.lua_type(L, -1) === 4 ? api.lua_tostring(L, -1) : '(非字符串错误)';
+                // 记 L2。
+                engLogWarn(this.engine, `del 回调报错：${msg}`);
+            }
+            // 恢复栈。
+            api.lua_settop(L, base);
+        }
+    }
+
     /// 写诊断行（perf 逐帧、pool 每 60 帧；D101 / D102）。
     ///
-    /// 【为什么在 present 末尾】与原生同一时机：帧末、present 之后，
-    ///   `frame_ms` 与 `containers` 都已经确定（容器回收在 present 之后，
-    ///   但 Web 的容器回收在帧管线外部，这里用当前存活数近似）。
+    /// 【为什么在帧末】与原生同一时机：present 之后、回收与 del 派发之后，
+    ///   `frame_ms` 与 `containers` 都已经确定（D101：containers 是回收后的存活数）。
     private writeDiagnostics(fs: import('./frame').FrameState, renderer: Renderer | null): void {
         // 取诊断器；关闭时所有 write* 都是空操作。
         const d = this.engine.diagnostics;
@@ -438,34 +540,48 @@ export class EngineHost {
         // 统计：请求数。
         const stats = { ms: 0, requests: eng.collisionRequests.length, items: 0, candidates: 0, hits: 0 };
         // 逐请求执行。
-        for (const req of eng.collisionRequests) {
-            // 命中对（扁平数组）。
-            let hits: number[];
-            // 按种类计算。
-            if (req.kind === 'pair') {
-                // 两组之间。
-                const pairs = eng.containers.checkGroups(req.groupA, req.groupB);
-                // 展开成扁平数组（a,b 交替）。
-                hits = [];
-                for (const p of pairs) {
-                    hits.push(p.a, p.b);
+        //
+        // 【为什么包 try/finally（D107）】`checkOne` 在执行期遇到“声明后同帧 kill”
+        //   会按原生语义抛 L4（内部不变量）。若不清理，请求与回调 registry 引用会
+        //   跨帧残留：下一帧又执行同一个请求，每帧重复抛。
+        const reqs = eng.collisionRequests;
+        let i = 0;
+        try {
+            for (; i < reqs.length; i++) {
+                const req = reqs[i];
+                // 命中对（扁平数组）。
+                let hits: number[];
+                // 按种类计算。
+                if (req.kind === 'pair') {
+                    // 两组之间。
+                    const pairs = eng.containers.checkGroups(req.groupA, req.groupB);
+                    // 展开成扁平数组（a,b 交替）。
+                    hits = [];
+                    for (const p of pairs) {
+                        hits.push(p.a, p.b);
+                    }
+                } else {
+                    // 单个 vs 一组。
+                    hits = eng.containers.checkOne(req.handle, req.groupB);
                 }
-            } else {
-                // 单个 vs 一组。
-                hits = eng.containers.checkOne(req.handle, req.groupB);
+                // 候选数：pair 用组内候选；one 用条目数（近似：用命中数）。
+                // 说明：原生候选数来自网格；这里用命中数近似，只影响 stats。
+                stats.candidates += hits.length / 2;
+                // 命中数。
+                stats.hits += hits.length / 2;
+                // 调回调（传入扁平数组）。
+                this.callCollisionCallback(req.callbackRef, hits);
+                // 释放回调引用。
+                this.lua.api.luaL_unref(this.lua.L, -10000, req.callbackRef);
             }
-            // 候选数：pair 用组内候选；one 用条目数（近似：用命中数）。
-            // 说明：原生候选数来自网格；这里用命中数近似，只影响 stats。
-            stats.candidates += hits.length / 2;
-            // 命中数。
-            stats.hits += hits.length / 2;
-            // 调回调（传入扁平数组）。
-            this.callCollisionCallback(req.callbackRef, hits);
-            // 释放回调引用。
-            this.lua.api.luaL_unref(this.lua.L, -10000, req.callbackRef);
+        } finally {
+            // 未执行完的请求（含当前抛错的那条）都要 unref，避免 registry 泄漏。
+            for (let k = i; k < reqs.length; k++) {
+                this.lua.api.luaL_unref(this.lua.L, -10000, reqs[k].callbackRef);
+            }
+            // 清空请求（无论成功失败）。
+            reqs.length = 0;
         }
-        // 清空请求。
-        eng.collisionRequests.length = 0;
         // 记录耗时。
         stats.ms = performance.now() - t0;
         // 保存统计。
@@ -575,9 +691,49 @@ export class EngineHost {
     }
 
     /// 跑一帧（供主循环调用）。
+    ///
+    /// 【异常兜底（D107）】`runOneFrame` 里若仍有 JS 异常逃出来（例如执行期的
+    ///   L4：`check_one` 声明后同帧 kill、池满等），这里统一转成 L4：
+    ///   · 记一条 terminate 日志；
+    ///   · 标记引擎致命（主循环据此停 rAF、显示错误页）；
+    ///   · 返回 false（本帧未完整跑完）。
+    ///   不让异常从 rAF 回调逃出去导致循环静默停摆。
     runFrame(nowMs: number): boolean {
-        // 交给帧管线。
-        return this.pipeline.runOneFrame(nowMs);
+        try {
+            // 交给帧管线。
+            return this.pipeline.runOneFrame(nowMs);
+        } catch (e) {
+            // 取文本（WagError 的 message 已带级别前缀）。
+            const message = e instanceof Error ? e.message : String(e);
+            // 已经由致命回调（failInternal / 桥接层）标记过：只补“帧未跑完”的结果，
+            //   不重复记日志（否则同一条 L4 会打两遍）。
+            if (!this.engine.state.hasFatalError()) {
+                // 记 L4 日志（控制台 + 环形缓冲）。
+                this.engine.log.terminate('engine', message, Date.now());
+                // 标记致命（第一个为准；主循环检查后停 rAF）。
+                this.engine.state.requestFatal(message);
+            }
+            // 诊断：结构化 terminate 行（failInternal 抛出的 WagError 已在抛出处记过；
+            // 这里只在文本不是由 failInternal 上报时补一条，避免重复）。
+            if (!(e instanceof WagError) || e.level !== Severity.Terminate) {
+                // 补写诊断行。
+                this.engine.diagnostics.writeError(
+                    {
+                        level: 'terminate',
+                        cls: ErrorClass.InternalInvariant,
+                        where: 'frame',
+                        got: '',
+                        want: '',
+                        sentence: message,
+                        file: null,
+                        line: null,
+                    },
+                    Date.now(),
+                );
+            }
+            // 本帧未完整跑完。
+            return false;
+        }
     }
 
     /// 调生命周期钩子（on_game_init / on_game_exit）。

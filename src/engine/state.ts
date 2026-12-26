@@ -68,6 +68,11 @@ export class EngineStateMachine {
     private targetFps = 60;
     /// 退出请求标志。
     private exitRequested = false;
+    /// 致命错误文本（L4；第一个为准；null = 没有致命错误）。
+    ///
+    /// 【为什么单独一个字段】L4 与“优雅退出”是两件事（D106）：
+    ///   优雅退出要跑 on_game_exit；L4 要停帧循环并显示错误页。
+    private fatalErrorText: string | null = null;
     /// 帧循环请求标志（由 wag.boot.run 置上）。
     private frameLoopRequested = false;
 
@@ -133,6 +138,28 @@ export class EngineStateMachine {
         return this.exitRequested;
     }
 
+    /// 请求致命终止（L4）：帧循环在该帧结束后停。
+    ///
+    /// 【第一个为准】后续 L4 不覆盖第一个文本；否则真正的根因会被后续级联错误盖掉。
+    requestFatal(message: string): void {
+        // 只在还没有致命错误时记录。
+        if (this.fatalErrorText === null) {
+            this.fatalErrorText = message;
+        }
+    }
+
+    /// 致命错误文本（null = 没有）。
+    fatalError(): string | null {
+        // 返回文本。
+        return this.fatalErrorText;
+    }
+
+    /// 是否已标记致命错误。
+    hasFatalError(): boolean {
+        // 文本非空即有。
+        return this.fatalErrorText !== null;
+    }
+
     /// 请求进入帧循环（由 wag.boot.run 置上）。
     requestFrameLoop(): void {
         // 只置标志；循环仍归主循环。
@@ -191,6 +218,7 @@ export class EngineStateMachine {
         this.pendingTargetFps = 0;
         this.targetFps = 60;
         this.exitRequested = false;
+        this.fatalErrorText = null;
         this.frameLoopRequested = false;
     }
 }

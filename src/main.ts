@@ -201,21 +201,80 @@ async function main(): Promise<void> {
     let running = true;
     // 是否因上下文丢失而停（D89：与“隐藏标签页”分开记，恢复时只重启这一种）。
     let contextLost = false;
+    // 是否已因致命错误停止（D106：L4 的 Web 落点）。
+    let fatalStopped = false;
+    // 显示致命错误页（D106）。
+    //
+    // 【为什么不用 alert】alert 会阻塞主线程且不可测试；这里在页面上显示一条
+    //   文本，并保留在控制台（engine.log.terminate 已经打过）。
+    const showFatal = (message: string): void => {
+        // 只显示一次。
+        if (fatalStopped) {
+            return;
+        }
+        // 记下已停。
+        fatalStopped = true;
+        // 停循环（不再请求下一帧）。
+        running = false;
+        // 把诊断刷到 MEMFS（若有开启）。
+        engine.diagnostics.flush();
+        // 页面上的错误文本。
+        const pre = document.createElement('pre');
+        pre.id = 'luawag-fatal';
+        pre.style.color = '#f66';
+        pre.style.whiteSpace = 'pre-wrap';
+        pre.style.position = 'fixed';
+        pre.style.left = '0';
+        pre.style.top = '0';
+        pre.style.margin = '0';
+        pre.style.padding = '8px';
+        pre.style.background = 'rgba(0,0,0,0.85)';
+        pre.style.zIndex = '9999';
+        pre.textContent = `引擎已终止（L4）：${message}`;
+        // 挂到页面上。
+        document.body.appendChild(pre);
+    };
     // 请求下一帧。
     const tick = (nowMs: number): void => {
         // 不在运行：停止。
         if (!running) {
             return;
         }
-        // 轮询手柄（D59）。
-        platform.poll();
-        // 同步尺寸（ResizeObserver 也会触发；这里兜底）。
-        platform.syncSizes();
-        // 判断是否到期：due 为 0 或已到期。
-        const due = host.pipeline.nextDue();
-        if (due === 0 || nowMs >= due) {
-            // 跑一帧。
-            host.runFrame(nowMs);
+        // 致命错误已经标记：显示并停止（本帧可能是 L4 发生的那一帧）。
+        const fatal = engine.state.fatalError();
+        if (fatal !== null) {
+            showFatal(fatal);
+            return;
+        }
+        // 兜底：本帧若抛出未捕获的 JS 异常（L4 之外的意外），记日志、标致命、
+        //   显示错误页，不让异常从 rAF 回调逃出去导致循环静默停摆（D107）。
+        try {
+            // 轮询手柄（D59）。
+            platform.poll();
+            // 同步尺寸（ResizeObserver 也会触发；这里兜底）。
+            platform.syncSizes();
+            // 判断是否到期：due 为 0 或已到期。
+            const due = host.pipeline.nextDue();
+            if (due === 0 || nowMs >= due) {
+                // 跑一帧。
+                host.runFrame(nowMs);
+            }
+        } catch (e) {
+            // 取文本。
+            const message = e instanceof Error ? e.message : String(e);
+            // 记 L4 日志。
+            engine.log.terminate('engine', message, Date.now());
+            // 标记致命。
+            engine.state.requestFatal(message);
+            // 显示错误页（下一段检查也会做，这里直接做以免多跑一帧）。
+            showFatal(message);
+            return;
+        }
+        // 本帧跑完后再查一次致命（L4 可能发生在帧中途）。
+        const afterFatal = engine.state.fatalError();
+        if (afterFatal !== null) {
+            showFatal(afterFatal);
+            return;
         }
         // 请求下一帧。
         requestAnimationFrame(tick);

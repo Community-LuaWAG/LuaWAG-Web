@@ -19,6 +19,7 @@
 // =============================================================================
 
 import type { LuaApi } from '../../third_party/wasmoon-lua5.1/dist/index.mjs';
+import { ErrorClass, Severity, WagError, reportFatal } from '../error/error';
 
 // -----------------------------------------------------------------------------
 //  上下文
@@ -41,10 +42,48 @@ export type LuaCFn = (L: number) => number;
 
 /// 把一个 TS 函数压成 Lua 函数（栈顶 +1）。
 ///
-/// 【为什么返回指针】调用方需要记下指针，关闭状态时 removeFunction。
+/// 【异常桥接（D105）】绑定层里任何 JS `throw`（`failBoundary` / `failInternal` /
+///   渲染器 / 音频系统抛出的）如果穿过 wasm 边界，脚本的 `pcall` 接不住，
+///   还会从帧循环逃出去。这里统一转成 Lua error：
+///     · catch 到 `Error` ⇒ 恢复栈顶、把 `message` 压栈、`lua_error`；
+///     · catch 到非 `Error`（wasmoon 的 longjmp 哨兵）⇒ **原样重抛**。
+///   【为什么必须重抛哨兵】`lua_error` 自己就抛这个哨兵；若在同一个 try 里
+///   把它当成普通错误再 `lua_error` 一次，会破坏 `luaFail` 的 longjmp 语义
+///   （实测：文本会变成 `[object Object]`）。
+///   【为什么不用 `finally`】恢复栈要由 catch 做；`luaFail` 抛出的哨兵由 Lua
+///   自己处理，这里不碰。
 export function pushCFunction(ctx: LuaCtx, fn: LuaCFn): number {
     // 每个函数一个独立跳板。
-    const ptr = ctx.api.module.addFunction((L: number) => fn(L), 'ii');
+    const ptr = ctx.api.module.addFunction((L: number) => {
+        // 记下调用前的栈顶：异常时恢复到这里，避免栈被半截返回值污染。
+        const base = ctx.api.lua_gettop(L);
+        try {
+            // 正常调用绑定函数。
+            return fn(L);
+        } catch (e) {
+            // longjmp 哨兵（非 Error）：原样重抛，交给 Lua 的 pcall 处理。
+            if (!(e instanceof Error)) {
+                throw e;
+            }
+            // L4（文本带 [L4] 前缀）：先上报致命（诊断行 + 停循环标记），再桥接。
+            //
+            // 【WagError 不重复上报】failInternal 在抛出处已经走过 reportFatal；
+            //   这里再报会写出两行 terminate（同一条错误两份记录）。
+            if (e.message.startsWith('[L4]') && !(e instanceof WagError)) {
+                // 结构化上报：按内部不变量（与 failInternal 同一条决策表）。
+                reportFatal({
+                    cls: ErrorClass.InternalInvariant,
+                    level: Severity.Terminate,
+                    sentence: e.message.slice(5).trim(),
+                });
+            }
+            // 恢复栈顶（丢掉半截返回值），把错误文本压栈。
+            ctx.api.lua_settop(L, base);
+            ctx.api.lua_pushstring(L, e.message);
+            // 转成 Lua error（可被脚本 pcall 接住）。
+            return ctx.api.lua_error(L);
+        }
+    }, 'ii');
     // 压成 Lua 函数。
     ctx.api.lua_pushcfunction(ctx.L, ptr);
     // 返回指针，供回收。

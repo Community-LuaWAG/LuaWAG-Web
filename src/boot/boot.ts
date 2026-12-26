@@ -47,6 +47,7 @@ import { DEFAULT_SESSION_INFO, levelName } from '../diagnostics/diagnostics';
 import { MemFsDiagnosticSink } from '../diagnostics/memfs-sink';
 import type { MemFsLike } from '../diagnostics/memfs-sink';
 import { setDiagnosticRecorder, subjectOf } from '../error/error';
+import { setFatalHandler } from '../error/error';
 import { setUncaughtErrorRecorder } from '../lua/state';
 
 /// 虚拟安装根。
@@ -151,6 +152,17 @@ export async function boot(wasmUri: string, provider: ContentProvider, options?:
             Date.now(),
         ),
     );
+    // 2.4) 致命错误回调（D106）：L4 一律标记引擎致命，主循环据此停 rAF。
+    //
+    // 【为什么在 boot 里挂】`failInternal` 在容器层 / 绑定层都可能触发，那里
+    //   拿不到引擎；用与诊断钩子同型的模块级回调，把“停循环”交给引擎状态机。
+    //   【第一个为准】状态机自己保证不覆盖第一个文本，这里只负责转发与记日志。
+    setFatalHandler((value, level) => {
+        // 记一条 L4 日志（控制台 + 环形缓冲；与 wag.fail{level=4} 同一个出口）。
+        engine.log.terminate('engine', subjectOf(value), Date.now());
+        // 标记致命（文本带级别前缀，与其它 L4 文本一致）。
+        engine.state.requestFatal(`[L${level}] ${subjectOf(value)}`);
+    });
     // 2.5) 有解码器地址就异步初始化（D12：异步只发生在 JS 编排层）。
     if (options?.ogg !== undefined) {
         engine.ogg = await OggDecoder.create(options.ogg);
