@@ -181,6 +181,13 @@ export interface FrameHooks {
     };
     /// 阶段 1：重新计算视口变换（输入内部目标尺寸）。
     recomputeViewport(renderSize: Rect): void;
+    /// 阶段 1：控制通道（D121）。
+    ///
+    /// 【为什么在这里】与原生 `time/frame.cpp` 第 8 件同位置：命令是“本帧的
+    ///   输入”，钩子要在同一帧看到；与其它本帧常量同一时机定格。
+    ///   `poll()` 收新命令并重置本帧已取计数；`flushState` 有未写 publish 且
+    ///   距上次 ≥ 1 秒才写 `state.json`。通道关闭时全是空操作。
+    controlPoll?(): void;
     /// 阶段 1 末尾：音频泵（排空回执）与提交（本帧命令入队）。
     ///
     /// 【为什么放在阶段 1】与原生同位置：让本帧钩子看到“本帧一致”的
@@ -390,6 +397,10 @@ export class FramePipeline {
         this.fs.dragging = false;
         // 第 4 件的一部分：重新计算视口变换（映射域是内部目标）。
         this.hooks.recomputeViewport(this.fs.renderSize);
+        // 第 8 件：控制通道（D121）。
+        // 【为什么在这里】与原生 `time/frame.cpp` 第 8 件同位置：命令是
+        //   “本帧的输入”，钩子要在同一帧看到；通道关闭时本钩子为空操作。
+        this.hooks.controlPoll?.();
         // 第 9 件：音频泵（排空回执）与提交（本帧命令入队）。
         // 【为什么在这里】与原生同位置：本帧钩子看到一致的 is_active 状态，
         //   上一帧排队的命令在本帧开头提交（延迟 ≤1 帧）。

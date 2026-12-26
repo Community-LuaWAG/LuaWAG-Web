@@ -24,6 +24,7 @@ import { BrowserPlatform } from './platform/browser';
 import { Renderer } from './gfx/renderer';
 import { BrowserAudioDevice } from './audio/browser-device';
 import { makeDisplayProvider } from './platform/display';
+import { parseUrlOptions } from './platform/url-options';
 // worklet 模块地址（Vite 把 worklet.ts 编成独立模块并给出 URL）。
 import audioWorkletUrl from './audio/worklet.ts?worker&url';
 
@@ -141,10 +142,19 @@ async function main(): Promise<void> {
     const renderer = Renderer.create(canvas);
     // 诊断开关（D96）：URL 查询参数 `?diagnostics=1`（或 `#diagnostics`）。
     // 默认关；关掉时不建目录、不写文件。
-    const diagParam = new URLSearchParams(window.location.search).get('diagnostics');
-    const diagnostics = diagParam === '1' || diagParam === 'true' || window.location.hash === '#diagnostics';
+    // 【为什么抽成 parseUrlOptions】Node 测试跑不了 main.ts（window/DOM），
+    //   把查询参数解析做成纯函数才能直接覆盖（D96 / D117 / D120）。
+    const urlOptions = parseUrlOptions(window.location.search, window.location.hash);
+    // 是否开启诊断。
+    const diagnostics = urlOptions.diagnostics;
     // 显示器信息（D115）：screen × DPR 近似（D48）。
     const display = makeDisplayProvider(window.screen, window.devicePixelRatio || 1);
+    // 控制通道开关（D120）：URL 查询参数 `?control=1`。
+    // 【为什么默认关】与原生 `--control` 没给时同一判据：一个字节也不读写。
+    const control = urlOptions.control;
+    // 启动参数（D117）：`?start_node=` 或 `?start-node=` 的原样值。
+    // 【为什么不解释】原生 `--start-node` 由游戏脚本解释，引擎只搬运字符串。
+    const startNode = urlOptions.startNode;
     // 启动（异步部分）；带上三个同步解码器的模块地址与渲染器。
     const { lua, engine } = await boot(wasmUri, bundleContentProvider(), {
         ogg: oggModuleUrl,
@@ -153,6 +163,8 @@ async function main(): Promise<void> {
         renderer,
         diagnostics,
         display,
+        startNode,
+        control,
     });
     // 导出入口（D99）：供冒烟与人工在控制台读取诊断文本。
     //
@@ -167,6 +179,22 @@ async function main(): Promise<void> {
         session: () => engine.diagnostics.sessionId(),
         // 快照（内存缓冲）。
         snapshot: () => engine.diagnostics.snapshot(),
+    };
+    // 控制通道的只读句柄（D119）：`state.json` 是通道产物，不进诊断 files()。
+    //
+    // 【为什么单独一个句柄】`state.json` 与 `session/perf/...` 共用 `debug/`
+    //   目录，但产生条件不同（§12.5 的 2026-11-18 补）；混进诊断入口会让
+    //   “关掉 --diagnostics 就什么都不写”的判据看起来失效。
+    (window as unknown as { __luawagControl?: unknown }).__luawagControl = {
+        // 是否开启（`?control=1`）。
+        enabled: () => engine.control?.isEnabled() ?? false,
+        // 最近一次写出的 state.json 文本（未写过 ⇒ null）。
+        state: () => engine.control?.lastStateTextValue() ?? null,
+        // 通道本体（探针可以写 command.txt；仅调试用）。
+        channel: () => engine.control,
+        // MEMFS 句柄（浏览器里没有控制台进程，探针 / 工具要往
+        //   `/game/control/command.txt` 追加命令只能走它；仅调试用）。
+        fs: () => (lua.api.module as unknown as { FS: unknown }).FS,
     };
     // 建音频设备（失败 ⇒ 静音模式，不终止）。
     let audioDevice: BrowserAudioDevice | null = null;

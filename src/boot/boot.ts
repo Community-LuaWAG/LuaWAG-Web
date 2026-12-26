@@ -50,6 +50,11 @@ import { setDiagnosticRecorder, subjectOf } from '../error/error';
 import { setFatalHandler } from '../error/error';
 import type { DisplayProvider } from '../platform/display';
 import { setUncaughtErrorRecorder } from '../lua/state';
+import { ControlChannel } from '../control/control';
+import { makeControlFs } from '../control/memfs-fs';
+import type { ControlMemFs } from '../control/memfs-fs';
+import { installArgvApi } from '../api/argv';
+import { installControlApi } from '../api/control';
 
 /// 虚拟安装根。
 export const INSTALL_ROOT = '/game';
@@ -103,6 +108,12 @@ export interface BootOptions extends BootDecoders {
     diagnostics?: boolean;
     /// 显示器信息提供者（D115；浏览器入口传 screen 近似值）。
     display?: DisplayProvider;
+    /// `--start-node` 的原样字符串（D117；浏览器入口从 URL 读；默认空）。
+    startNode?: string;
+    /// 是否开启控制通道（D120；浏览器入口 `?control=1`；默认关）。
+    ///
+    /// 【为什么默认关】与原生 `--control` 没给时同一判据：一个字节也不读写。
+    control?: boolean;
 }
 
 /// 启动引擎：建状态、装 API、挂内容、跑引导脚本。
@@ -206,6 +217,27 @@ export async function boot(wasmUri: string, provider: ContentProvider, options?:
         // 开启会话（写 session.json）。
         engine.diagnostics.beginSession(DEFAULT_SESSION_INFO, 0, Date.now());
     }
+    // 4.6) 控制通道（D117–D121）：在挂完内容之后建（`/game` 已存在）。
+    //
+    // 【为什么总是建通道对象】`wag.argv.start_node()` 不依赖开关（`--start-node`
+    //   与 `--control` 互不要求）；通道对象持有 start_node 原样值。
+    //   【关闭时】目录传空串 ⇒ 一个字节也不读写（D120 判据）。
+    {
+        // 取 wasmoon 的 FS。
+        const fs = (lua.api.module as unknown as { FS: ControlMemFs }).FS;
+        // 建通道（L2 走引擎日志的 control 类；L1 也走 control 类，与原生同名）。
+        engine.control = new ControlChannel(
+            makeControlFs(fs),
+            (message) => engine.log.warn('control', message, Date.now()),
+            (message) => engine.log.record('control', message, Date.now()),
+        );
+        // 配置：`?control=1` 才给目录；start_node 总是记录。
+        engine.control.configure(
+            options?.control === true ? `${INSTALL_ROOT}/control` : '',
+            options?.startNode ?? '',
+            INSTALL_ROOT,
+        );
+    }
     // 5) 在全局 wag 表上注册所有 API。
     openWag(api.luaCtx);
     // 按分组注册。
@@ -224,6 +256,8 @@ export async function boot(wasmUri: string, provider: ContentProvider, options?:
     installAudioApi(api);
     installImageApi(api);
     installFontApi(api);
+    installArgvApi(api);
+    installControlApi(api);
     // 弹掉 wag 表（openWag 留了一张在栈顶）。
     api.luaCtx.api.lua_settop(api.luaCtx.L, api.luaCtx.api.lua_gettop(api.luaCtx.L) - 1);
     // 6) 发布 install_root。

@@ -28,6 +28,7 @@ import type { Renderer } from '../gfx/renderer';
 import type { ImageDecoder } from '../image/image-decoder';
 import type { FontDecoder } from '../text/font-decoder';
 import { FontLibrary } from '../text/font';
+import type { ControlChannel } from '../control/control';
 
 /// 呈现方式：letterbox 或 stretch。
 export type PresentMode = 'letterbox' | 'stretch';
@@ -44,6 +45,12 @@ export class Engine {
     public readonly log = new Logger();
     /// 诊断导出器（默认关闭；D96）。
     public readonly diagnostics = new Diagnostics();
+    /// 控制通道（默认关闭；D117–D121）。
+    ///
+    /// 【为什么默认 null】通道需要 MEMFS 与日志器，只有 `boot()` 才拿得到；
+    ///   通道未建 ⇒ `wag.argv.start_node()` 返回 nil、`wag.control.take()` 恒 nil、
+    ///   `publish` 静默无操作（与原生“`--control` 没给”同一判据）。
+    public control: ControlChannel | null = null;
     /// 状态机（暂停源、目标帧率、退出请求）。
     public readonly state = new EngineStateMachine();
     /// 视口（render 矩形 + 策略 + 派生变换）。

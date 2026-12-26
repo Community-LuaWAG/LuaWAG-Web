@@ -28,6 +28,7 @@ import type { Engine as EngineType } from './engine';
 import { POOL_LOG_INTERVAL_FRAMES } from '../diagnostics/diagnostics';
 import { ClassCallback } from '../container/pool';
 import { ErrorClass, Severity, WagError } from '../error/error';
+import { monotonicNow } from '../api/context';
 
 /// 记一条 L2 日志（碰撞回调失败用）。
 function engLogWarn(engine: EngineType, message: string): void {
@@ -242,6 +243,23 @@ export class EngineHost {
             recomputeViewport: (renderSize) => {
                 // 用内部目标尺寸作为“窗口”重算。
                 eng.viewport.recompute({ l: 0, b: 0, w: renderSize.w, h: renderSize.h });
+            },
+            // 阶段 1：控制通道（D121）。
+            //
+            // 【为什么在这里】与原生 `time/frame.cpp` 第 8 件同位置：命令是
+            //   “本帧的输入”，钩子要在同一帧看到。通道未建（Node 测试里
+            //   直接 new Engine）⇒ 什么也不做。
+            controlPoll: () => {
+                // 通道不存在：跳过。
+                if (eng.control === null) {
+                    return;
+                }
+                // 收新命令 + 重置本帧已取计数。
+                eng.control.poll();
+                // 1 Hz 节拍写 state.json（有未写 publish 才写）。
+                // 【为什么用单调时钟】与原生 `steady_now_ns` 同型：系统时间调整
+                //   不该让节拍跳变（`Date.now()` 会）。
+                eng.control.flushState(monotonicNow() / 1000);
             },
             // 阶段 1 末尾：音频泵与提交。
             audioPumpAndCommit: () => {
