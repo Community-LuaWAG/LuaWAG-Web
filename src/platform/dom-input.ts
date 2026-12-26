@@ -50,12 +50,22 @@ function normalizeWheel(e: WheelEvent, viewportH: number): { dx: number; dy: num
 //  DOM 输入采集器
 // -----------------------------------------------------------------------------
 
+/// 焦点与卸载回调（由平台层注入；D112 / D109）。
+export interface WindowCallbacks {
+    /// 焦点状态变化（平台层据此写引擎的 `setPlatformFocus`）。
+    onFocus?(hasFocus: boolean): void;
+    /// 页面即将卸载（`beforeunload` / `pagehide`）。
+    onUnload?(): void;
+}
+
 /// DOM 输入采集器：把浏览器事件翻译成引擎事件并入队。
 export class DomInput {
     /// 输入状态机（事件写到这里）。
     private readonly input: Input;
     /// canvas 管理器（鼠标坐标换算用）。
     private readonly surface: CanvasSurface;
+    /// 焦点与卸载回调。
+    private callbacks: WindowCallbacks = {};
     /// 滚轮页尺寸（视口高度）。
     private viewportH = 1080;
     /// 是否开启了相对鼠标（pointer lock）。
@@ -86,6 +96,12 @@ export class DomInput {
         this.install();
     }
 
+    /// 设置焦点/卸载回调（D112 / D109）。
+    setWindowCallbacks(callbacks: WindowCallbacks): void {
+        // 保存（覆盖）。
+        this.callbacks = callbacks;
+    }
+
     /// 设置滚轮页尺寸（视口高度，CSS 像素）。
     setViewportHeight(h: number): void {
         // 记录。
@@ -110,12 +126,18 @@ export class DomInput {
         // 焦点：window 的 blur/focus（D29）。
         this.on(window, 'blur', () => this.handleBlur());
         this.on(window, 'focus', () => this.handleFocus());
-        // 页面卸载：请求退出（D33）。
+        // 页面卸载：请求退出（D33）；同时尽力同步调 on_game_exit（D109）。
         this.on(window, 'beforeunload', () => {
+            // 置关闭请求位（阶段 3 会转成退出请求）。
             this.closeRequested = true;
+            // 通知平台层（尽力收尾）。
+            this.callbacks.onUnload?.();
         });
         this.on(window, 'pagehide', () => {
+            // 同上。
             this.closeRequested = true;
+            // 通知平台层。
+            this.callbacks.onUnload?.();
         });
         // 手柄连接/断开。
         this.on(window, 'gamepadconnected', (e) => this.handleGamepadConnect(e as GamepadEvent, true));
@@ -267,18 +289,22 @@ export class DomInput {
     //  焦点与关闭
     // -------------------------------------------------------------------------
 
-    /// 失焦：置事件位并清键（D29 / D61）。
+    /// 失焦：置事件位并清键（D29 / D61）；同时报告焦点状态（D112）。
     private handleBlur(): void {
         // 置事件位。
         this.focusLost = true;
         // 清按键（避免“松开事件永远收不到”）。
         this.input.clearDown();
+        // 报告焦点状态（平台层写引擎的 setPlatformFocus）。
+        this.callbacks.onFocus?.(false);
     }
 
-    /// 获焦：置事件位。
+    /// 获焦：置事件位；同时报告焦点状态（D112）。
     private handleFocus(): void {
         // 置事件位。
         this.focusGained = true;
+        // 报告焦点状态。
+        this.callbacks.onFocus?.(true);
     }
 
     /// 取走本帧的窗口事件位（阶段 3 调用）。

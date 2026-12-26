@@ -14,6 +14,7 @@
 import type { LuaState } from '../lua/state';
 import type { Engine } from '../engine/engine';
 import type { LuaCtx } from '../lua/bind';
+import type { DisplayProvider } from '../platform/display';
 
 /// 绑定层的共享上下文。
 export interface ApiContext {
@@ -45,15 +46,18 @@ export function monotonicNow(): number {
 }
 
 /// 构造绑定上下文。
-export function makeApiContext(lua: LuaState, engine: Engine): ApiContext {
-    // 组装三样引用。
+///
+/// 【显示器信息（D115）】浏览器入口通过 `display` 注入近似值；
+///   Node 测试不传 ⇒ 给 0（与之前的默认一致）。
+export function makeApiContext(lua: LuaState, engine: Engine, display?: DisplayProvider): ApiContext {
+    // 组装引用；显示器提供者缺省为 0。
     return {
         lua,
         engine,
         luaCtx: { api: lua.api, L: lua.L },
         now: monotonicNow,
-        // 显示器信息：无浏览器环境时给 0（D48 的近似值由平台层覆盖）。
-        displayBounds: () => ({ x: 0, y: 0, w: 0, h: 0 }),
-        displayWorkArea: () => ({ x: 0, y: 0, w: 0, h: 0 }),
+        // 显示器信息：没有注入时给 0（D48 的近似值由平台层注入）。
+        displayBounds: () => (display ? display.bounds() : { x: 0, y: 0, w: 0, h: 0 }),
+        displayWorkArea: () => (display ? display.workArea() : { x: 0, y: 0, w: 0, h: 0 }),
     };
 }

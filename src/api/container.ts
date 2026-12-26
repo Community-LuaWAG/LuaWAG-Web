@@ -268,7 +268,9 @@ export function installContainerApi(ctx: ApiContext): void {
         // set_dispatcher(fn | nil) —— 命令
         //
         // 【语义】安装库层分派器（唯一入口）；nil 表示清空。
-        //   同一个函数重复设置是幂等的；换成另一个函数要先清空（与原生一致）。
+        //   同一个函数重复设置是幂等的；换成另一个函数要先清空（R24.1）。
+        // 【级别（D116）】参数类型不对 / 已装时换不同函数 ⇒ **L2**（记录后继续，
+        //   不改变状态）；与原生 `fail_script` 一致，不是 L3。
         set_dispatcher: () => {
             // 取第 1 个参数的类型。
             const t = lc.api.lua_type(lc.L, 1);
@@ -281,9 +283,10 @@ export function installContainerApi(ctx: ApiContext): void {
                 }
                 return 0;
             }
-            // 必须是函数。
+            // 必须是函数（否则 L2，不改状态）。
             if (t !== 6) {
-                return luaFail(lc, '[L3] set_dispatcher 的参数必须是函数或 nil');
+                ctx.engine.log.warn('script', 'set_dispatcher 的参数必须是函数或 nil', ctx.now());
+                return 0;
             }
             // 已安装：判断是否同一个函数。
             if (ctx.engine.dispatcherRef !== null) {
@@ -297,8 +300,9 @@ export function installContainerApi(ctx: ApiContext): void {
                 if (same) {
                     return 0;
                 }
-                // 不同：报错（要替换先清空）。
-                return luaFail(lc, '[L3] 分派器已安装；要替换请先 set_dispatcher(nil)');
+                // 不同：L2，不改变当前分派器（R24.1）。
+                ctx.engine.log.warn('script', '分派器已安装；要替换请先 set_dispatcher(nil)', ctx.now());
+                return 0;
             }
             // 把函数压栈再取引用。
             lc.api.lua_pushvalue(lc.L, 1);
@@ -310,22 +314,26 @@ export function installContainerApi(ctx: ApiContext): void {
         // register_class(id, table) —— 命令
         //
         // 【语义】只登记“有没有回调”的存在位；函数留在库层。
+        // 【级别（D116）】class id 越界 / 回调不是函数 / 重复注册 ⇒ **L2**
+        //   （记录后继续，不改变已有登记）；缺分派器 ⇒ **L3**（R24.2）。
         register_class: () => {
             // 类 id 必须是 0..65535 的整数。
             const id = argNumber(lc, 1);
-            // 缺失或不是数字：报错。
+            // 缺失或不是数字：L2（与原生 fail_script 一致）。
             if (id === undefined) {
-                return luaFail(lc, '[L3] register_class 的 class id 必须是数字');
+                ctx.engine.log.warn('script', 'register_class 的 class id 必须是数字', ctx.now());
+                return 0;
             }
-            // 越界或非整数：报错。
+            // 越界或非整数：L2。
             if (!Number.isInteger(id) || id < 0 || id > 65535) {
-                return luaFail(lc, '[L3] register_class 的 class id 必须在 0..65535');
+                ctx.engine.log.warn('script', 'register_class 的 class id 必须在 0..65535', ctx.now());
+                return 0;
             }
-            // 第二个参数必须是表。
+            // 第二个参数必须是表：L3（类型不合法，未生效；与原生 luaL_checktype 一致）。
             if (lc.api.lua_type(lc.L, 2) !== 5) {
                 return luaFail(lc, '[L3] register_class 的第二个参数必须是表');
             }
-            // 没有分派器：报错（顺序要求）。
+            // 没有分派器：报错（顺序要求，R24.2）。
             if (ctx.engine.dispatcherRef === null) {
                 return luaFail(lc, '[L3] register_class 的调用顺序: 先 wag.container.set_dispatcher(dispatch)');
             }
@@ -344,11 +352,14 @@ export function installContainerApi(ctx: ApiContext): void {
             for (const [name, cb] of names) {
                 // 取字段。
                 lc.api.lua_getfield(lc.L, 2, name);
-                // 不是 nil 也不是函数：报错。
+                // 不是 nil 也不是函数：L2（记录后不改变登记）。
                 if (lc.api.lua_type(lc.L, -1) !== 0 && lc.api.lua_type(lc.L, -1) !== -1 && lc.api.lua_type(lc.L, -1) !== 6) {
-                    // 弹掉再报错。
+                    // 弹掉字段。
                     lc.api.lua_settop(lc.L, lc.api.lua_gettop(lc.L) - 1);
-                    return luaFail(lc, `[L3] register_class 的 ${name} 必须是函数`);
+                    // 记 L2。
+                    ctx.engine.log.warn('script', `register_class 的 ${name} 必须是函数`, ctx.now());
+                    // 不登记。
+                    return 0;
                 }
                 // 是函数：置位。
                 if (lc.api.lua_type(lc.L, -1) === 6) {
@@ -357,9 +368,10 @@ export function installContainerApi(ctx: ApiContext): void {
                 // 弹掉字段。
                 lc.api.lua_settop(lc.L, lc.api.lua_gettop(lc.L) - 1);
             }
-            // 已注册：报错（重复注册）。
+            // 已注册：L2（R24.4，不改变已有登记）。
             if (set.classRegistry().isRegistered(id)) {
-                return luaFail(lc, `[L3] 类 ${id} 已注册（重复注册）`);
+                ctx.engine.log.warn('script', `类 ${id} 已注册（重复注册）`, ctx.now());
+                return 0;
             }
             // 登记位掩码。
             set.classRegistry().registerClass(id, mask);

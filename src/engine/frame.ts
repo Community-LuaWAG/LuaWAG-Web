@@ -190,6 +190,12 @@ export interface FrameHooks {
     rateControl(nowMs: number): number;
     /// 阶段 3：消费事件位（焦点/关闭）；返回是否收到关闭请求。
     consumeEvents(): { closeRequested: boolean; focusGained: boolean; focusLost: boolean };
+    /// 阶段 3：按焦点**状态**同步 `focus` 暂停源（D112）。
+    ///
+    /// 【为什么按状态而不是事件位】原生 `time/frame.cpp` 的注释写明：
+    ///   事件位只在该帧有，若用它推状态，失焦的下一帧就会“自动恢复”
+    ///   （暂停只闪一下）；所以每帧读状态，只在转移时记日志。
+    syncFocusPause?(hasFocus: boolean): void;
     /// 阶段 3：焦点钩子。
     onFocusGain?(): void;
     /// 阶段 3：焦点钩子。
@@ -301,6 +307,8 @@ export class FramePipeline {
             if (ev.focusLost) {
                 this.hooks.onFocusLose?.();
             }
+            // 焦点暂停源按**状态**同步（D112）：每帧都调，只在转移时改位并记日志。
+            this.hooks.syncFocusPause?.(this.fs.hasFocus);
             // 阶段 4：输入采样与事件批次。
             this.fs.events = this.hooks.sampleInput(this.fs);
             // 有事件才调 on_event（每帧最多一次）。

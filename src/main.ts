@@ -23,6 +23,7 @@ import { EngineHost } from './engine/loop';
 import { BrowserPlatform } from './platform/browser';
 import { Renderer } from './gfx/renderer';
 import { BrowserAudioDevice } from './audio/browser-device';
+import { makeDisplayProvider } from './platform/display';
 // worklet 模块地址（Vite 把 worklet.ts 编成独立模块并给出 URL）。
 import audioWorkletUrl from './audio/worklet.ts?worker&url';
 
@@ -142,6 +143,8 @@ async function main(): Promise<void> {
     // 默认关；关掉时不建目录、不写文件。
     const diagParam = new URLSearchParams(window.location.search).get('diagnostics');
     const diagnostics = diagParam === '1' || diagParam === 'true' || window.location.hash === '#diagnostics';
+    // 显示器信息（D115）：screen × DPR 近似（D48）。
+    const display = makeDisplayProvider(window.screen, window.devicePixelRatio || 1);
     // 启动（异步部分）；带上三个同步解码器的模块地址与渲染器。
     const { lua, engine } = await boot(wasmUri, bundleContentProvider(), {
         ogg: oggModuleUrl,
@@ -149,6 +152,7 @@ async function main(): Promise<void> {
         font: fontModuleUrl,
         renderer,
         diagnostics,
+        display,
     });
     // 导出入口（D99）：供冒烟与人工在控制台读取诊断文本。
     //
@@ -203,6 +207,8 @@ async function main(): Promise<void> {
     let contextLost = false;
     // 是否已因致命错误停止（D106：L4 的 Web 落点）。
     let fatalStopped = false;
+    // 是否已完成退出收尾（D109：on_game_exit 只调一次）。
+    let exitFinished = false;
     // 显示致命错误页（D106）。
     //
     // 【为什么不用 alert】alert 会阻塞主线程且不可测试；这里在页面上显示一条
@@ -216,6 +222,8 @@ async function main(): Promise<void> {
         fatalStopped = true;
         // 停循环（不再请求下一帧）。
         running = false;
+        // L4 终止前也调一次 on_game_exit（原生 call_exit_hook_before_terminate）。
+        host.callExitHookOnce();
         // 把诊断刷到 MEMFS（若有开启）。
         engine.diagnostics.flush();
         // 页面上的错误文本。
@@ -234,6 +242,53 @@ async function main(): Promise<void> {
         // 挂到页面上。
         document.body.appendChild(pre);
     };
+    // 退出收尾（D109）：停循环 → on_game_exit → flush → 停设备 → 关 Lua → 页面提示。
+    //
+    // 【为什么用 exitFinished 闸门】`engine.exit()` 的请求会一直为真；若每帧都做，
+    //   会反复调 on_game_exit（它本身也有幂等闸门）并重复关 Lua。
+    const finishExit = (): void => {
+        // 只做一次。
+        if (exitFinished) {
+            return;
+        }
+        // 置闸门。
+        exitFinished = true;
+        // 停循环。
+        running = false;
+        // 关掉页面卸载回调（关闭过程中不再触发）。
+        platform.setOnUnload(null);
+        // 1) on_game_exit（幂等；引擎仍完整）。
+        host.callExitHookOnce();
+        // 2) 把诊断刷到 MEMFS（若有开启）。
+        engine.diagnostics.flush();
+        // 3) 停音频与输入（原生关闭序列的第 5 步对应物）。
+        platform.dispose();
+        // 4) 关 Lua 状态（原生第 2 步；`lua_close` 触发 __gc）。
+        lua.close();
+        // 5) 页面提示（浏览器不允许脚本 `window.close()`）。
+        const pre = document.createElement('pre');
+        pre.id = 'luawag-exited';
+        pre.style.color = '#ccc';
+        pre.style.whiteSpace = 'pre-wrap';
+        pre.style.position = 'fixed';
+        pre.style.left = '0';
+        pre.style.top = '0';
+        pre.style.margin = '0';
+        pre.style.padding = '8px';
+        pre.style.background = 'rgba(0,0,0,0.85)';
+        pre.style.zIndex = '9999';
+        pre.textContent = '游戏已退出（Lua 状态已关闭）';
+        document.body.appendChild(pre);
+    };
+    // 页面卸载回调（D109）：尽力同步调一次 on_game_exit。
+    platform.setOnUnload(() => {
+        // 只调一次（幂等闸门在 EngineHost 里；这里先停循环）。
+        running = false;
+        // 尽力收尾：只调钩子（浏览器不允许在卸载期间做异步等待）。
+        host.callExitHookOnce();
+        // 把诊断刷出去（尽力）。
+        engine.diagnostics.flush();
+    });
     // 请求下一帧。
     const tick = (nowMs: number): void => {
         // 不在运行：停止。
@@ -244,6 +299,11 @@ async function main(): Promise<void> {
         const fatal = engine.state.fatalError();
         if (fatal !== null) {
             showFatal(fatal);
+            return;
+        }
+        // 退出已被请求（帧末生效，D39）：做收尾并停止。
+        if (engine.state.exitWasRequested()) {
+            finishExit();
             return;
         }
         // 兜底：本帧若抛出未捕获的 JS 异常（L4 之外的意外），记日志、标致命、
@@ -258,6 +318,8 @@ async function main(): Promise<void> {
             if (due === 0 || nowMs >= due) {
                 // 跑一帧。
                 host.runFrame(nowMs);
+                // 帧末之后的平台同步：窗口尺寸与全屏（D113 / D114）。
+                platform.syncRequests();
             }
         } catch (e) {
             // 取文本。
@@ -276,11 +338,32 @@ async function main(): Promise<void> {
             showFatal(afterFatal);
             return;
         }
+        // 本帧跑完后查退出请求（帧末生效，D39）。
+        if (engine.state.exitWasRequested()) {
+            finishExit();
+            return;
+        }
         // 请求下一帧。
         requestAnimationFrame(tick);
     };
-    // 启动循环。
-    requestAnimationFrame(tick);
+    // 启动循环（D111）：只有引导脚本显式请求了才进循环。
+    //
+    // 【为什么】原生 `main.cpp`：没请求 ⇒ 记 L2、不启动、退出码 1；
+    //   否则“返回”与“装载完成”就是同一个信号，中途失败也会照进循环。
+    if (engine.state.frameLoopWasRequested()) {
+        // 启动。
+        requestAnimationFrame(tick);
+    } else {
+        // 记一条 L2（不终止）。
+        engine.log.warn('boot', '引导脚本没有请求进入帧循环（引擎不会自行开始跑）', Date.now());
+        // 页面提示。
+        const pre = document.createElement('pre');
+        pre.id = 'luawag-no-loop';
+        pre.style.color = '#f66';
+        pre.style.whiteSpace = 'pre-wrap';
+        pre.textContent = '引导脚本没有请求进入帧循环（wag.boot.run 未被调用）';
+        document.body.appendChild(pre);
+    }
 
     // 上下文丢失 / 恢复：停 / 重启循环（D89）。
     renderer.setContextCallbacks({
@@ -294,8 +377,8 @@ async function main(): Promise<void> {
             // 重建已完成（Renderer 里做的）：重启循环。
             contextLost = false;
             engine.log.record('render', 'WebGL 上下文已恢复：重建完成，重启帧循环', Date.now());
-            // 只在与“隐藏标签页”不冲突时重启。
-            if (!document.hidden) {
+            // 只在与“隐藏标签页”不冲突、且没有退出/致命停止时重启。
+            if (!document.hidden && !exitFinished && !fatalStopped) {
                 host.pipeline.resetRateBase();
                 running = true;
                 requestAnimationFrame(tick);
@@ -309,10 +392,13 @@ async function main(): Promise<void> {
             // 隐藏：暂停循环。
             running = false;
         } else {
-            // 恢复：重置节拍基准并重启循环（上下文仍丢失时不重启）。
+            // 恢复：重置节拍基准并重启循环（上下文仍丢失、已退出或已致命时不重启）。
             host.pipeline.resetRateBase();
-            running = !contextLost;
-            requestAnimationFrame(tick);
+            running = !contextLost && !exitFinished && !fatalStopped;
+            // 只有真的在运行才请求下一帧（避免已退出/致命时又拉起循环）。
+            if (running) {
+                requestAnimationFrame(tick);
+            }
         }
     });
 }

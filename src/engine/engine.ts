@@ -95,6 +95,11 @@ export class Engine {
     private presentMode: PresentMode = 'letterbox';
     /// 呈现滤波。
     private presentFilter: PresentFilter = 'linear';
+    /// 平台层报告的窗口焦点状态（D112）。
+    ///
+    /// 【为什么由平台写】浏览器里焦点是 DOM 事件（blur/focus）；引擎只读状态，
+    ///   与原生 `window::has_focus()` 同型（不是事件位）。
+    private platformFocus = true;
 
     // ---- 待生效请求（帧末应用）----
     /// 待生效的窗口尺寸请求。
@@ -200,6 +205,27 @@ export class Engine {
         return this.fullscreen;
     }
 
+    /// 平台层报告的全屏状态（用户按 Esc 退出时回写，D113）。
+    ///
+    /// 【为什么要回写】浏览器能在引擎不知情时退出全屏；若不回写，
+    ///   `get_fullscreen()` 会撒谎，下一次同值请求还会被去重掉。
+    setFullscreenFromPlatform(mode: FullscreenMode): void {
+        // 只改已生效值；不产生新请求。
+        this.fullscreen = mode;
+    }
+
+    /// 平台层报告焦点状态（D112）。
+    setPlatformFocus(hasFocus: boolean): void {
+        // 保存状态。
+        this.platformFocus = hasFocus;
+    }
+
+    /// 当前平台焦点状态（阶段 1 快照与阶段 3 暂停源共用）。
+    hasPlatformFocus(): boolean {
+        // 返回状态。
+        return this.platformFocus;
+    }
+
     /// 帧末应用尺寸类请求。
     ///
     /// 【它不做 GPU 操作】只改字段；渲染器在下一帧按新尺寸重建资源。
@@ -250,7 +276,7 @@ export class Engine {
             renderSize: { l: 0, b: 0, w: this.renderW, h: this.renderH },
             outputSize: { l: 0, b: 0, w: this.outputW, h: this.outputH },
             displayScale: 1,
-            hasFocus: true,
+            hasFocus: this.platformFocus,
         };
     }
 

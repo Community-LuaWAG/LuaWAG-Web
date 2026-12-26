@@ -48,6 +48,7 @@ import { MemFsDiagnosticSink } from '../diagnostics/memfs-sink';
 import type { MemFsLike } from '../diagnostics/memfs-sink';
 import { setDiagnosticRecorder, subjectOf } from '../error/error';
 import { setFatalHandler } from '../error/error';
+import type { DisplayProvider } from '../platform/display';
 import { setUncaughtErrorRecorder } from '../lua/state';
 
 /// 虚拟安装根。
@@ -100,6 +101,8 @@ export interface BootOptions extends BootDecoders {
     /// 【为什么是启动期选项】与原生 `--diagnostics` 一样是“本次运行的性质”：
     ///   开一半的导出比没有更误导（原生 diagnostics.hpp 的原话）。
     diagnostics?: boolean;
+    /// 显示器信息提供者（D115；浏览器入口传 screen 近似值）。
+    display?: DisplayProvider;
 }
 
 /// 启动引擎：建状态、装 API、挂内容、跑引导脚本。
@@ -182,7 +185,7 @@ export async function boot(wasmUri: string, provider: ContentProvider, options?:
         engine.fonts?.attach(options.renderer);
     }
     // 3) 构造绑定上下文。
-    const api = makeApiContext(lua, engine);
+    const api = makeApiContext(lua, engine, options?.display);
     // 4) 把内容字节挂进 MEMFS（模型 A：只挂字节，不解码）。
     for (const entry of PRELOAD_ENTRIES) {
         // 读内容（文本或二进制）。
@@ -225,6 +228,11 @@ export async function boot(wasmUri: string, provider: ContentProvider, options?:
     api.luaCtx.api.lua_settop(api.luaCtx.L, api.luaCtx.api.lua_gettop(api.luaCtx.L) - 1);
     // 6) 发布 install_root。
     publishInstallRoot(api);
+    // 6.5) `os.exit` 等价于 `wag.engine.exit()`（D23 / D110）。
+    //
+    // 【为什么在这里】`LuaState.create` 时 `wag` 还不存在；D23 要求它请求退出，
+    //   只能在装完 `wag.*` 之后替换。
+    replaceOsExit(api);
     // 7) 设置 package.path（前置虚拟根）。
     setupPackagePath(api);
     // 8) 运行引导脚本。
@@ -249,11 +257,33 @@ function publishInstallRoot(api: ApiContext): void {
 
 /// 设置 package.path：前置 `<root>/Luminosa/?.lua` 与 `<root>/Luminosa/?/init.lua`。
 function setupPackagePath(api: ApiContext): void {
-    // 取 Lua 上下文。
+    // 取 Lua 上下文（与 publishInstallRoot 同型）。
     const lc = api.luaCtx;
     // 用 Lua 代码拼接（与原生一致：读当前值再前置）。
     const code =
         `package.path = [=[${INSTALL_ROOT}/Luminosa/?.lua;${INSTALL_ROOT}/Luminosa/?/init.lua]=] .. ';' .. package.path`;
     // 执行（同步；失败抛错）。
     api.lua.doStringSync(code, 'package.path');
+}
+
+/// 把 `os.exit` 替换成请求退出（D23 / D110）。
+///
+/// 【为什么是请求而不是终止】浏览器里没有可终止的进程；`os.exit` 若真的结束
+///   WASM 运行时，会绕过 `on_game_exit` 与帧末退出序列（D23 的原话）。
+///   所以它等价于 `wag.engine.exit()`：置退出请求，帧末生效。
+function replaceOsExit(api: ApiContext): void {
+    // 用 Lua 代码包一层：保留 `os.exit` 的“接受一个参数”形状。
+    //
+    // 【为什么用 Lua 闭包而不是 C 函数】`os.exit` 允许 0 或 1 个参数（退出码）；
+    //   用 Lua 包装最自然，也不必处理 C 函数的参数个数。
+    api.lua.doStringSync(
+        `
+        local real_exit = os.exit
+        os.exit = function(code)
+            -- 请求引擎退出（帧末生效）；退出码在 Web 端没有意义，忽略。
+            wag.engine.exit()
+        end
+        `,
+        'os.exit',
+    );
 }

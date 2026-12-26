@@ -16,7 +16,7 @@
 import { Engine } from './engine';
 import type { FrameHooks, InputEventLike } from './frame';
 import { FramePipeline } from './frame';
-import { FrameMode } from './state';
+import { FrameMode, PauseSource } from './state';
 import { LuaState, HOOK_NAMES } from '../lua/state';
 import { pushTable, openWag, pop } from '../lua/bind';
 import type { LuaCtx, FieldTable } from '../lua/bind';
@@ -267,6 +267,30 @@ export class EngineHost {
             // 阶段 3：焦点钩子。
             onFocusLose: () => {
                 this.hooks.call('on_focus_lose', null);
+            },
+            // 阶段 3：按状态同步焦点暂停源（D112）。
+            //
+            // 【只在转移时改位并记日志】原生 `time/frame.cpp` 同型：
+            //   hold/release 本身幂等，但每帧都调用会让“焦点源有没有生效”不可观测。
+            syncFocusPause: (hasFocus) => {
+                // 取状态机。
+                const st = this.engine.state;
+                // 当前位。
+                const held = (st.pauseSourceBits() & PauseSource.Focus) !== 0;
+                // 有焦点：若仍按住就松开。
+                if (hasFocus) {
+                    if (held) {
+                        // 松开焦点源。
+                        st.releasePause(PauseSource.Focus);
+                        // 记一条 L1（与原生同位置）。
+                        this.engine.log.record('engine', '焦点源：松开（窗口重新获得焦点）', Date.now());
+                    }
+                } else if (!held) {
+                    // 失焦且尚未按住：按住。
+                    st.holdPause(PauseSource.Focus);
+                    // 记一条 L1。
+                    this.engine.log.record('engine', '焦点源：按住（窗口失去焦点）', Date.now());
+                }
             },
             // 阶段 4：输入采样（冻结本帧快照）。
             sampleInput: (fs) => {
@@ -740,5 +764,32 @@ export class EngineHost {
     callLifecycle(name: string): boolean {
         // 生命周期钩子收空表。
         return this.hooks.call(name, null);
+    }
+
+    /// `on_game_exit` 是否已经调用过（幂等闸门）。
+    private exitHookCalled = false;
+
+    /// 调一次 `on_game_exit`（幂等；D109）。
+    ///
+    /// 【为什么幂等】原生 `call_exit_hook_once`：正常关闭与 L4 终止前都会调一次，
+    ///   两条路径不能重复调用；`beforeunload` 也可能先调一次。
+    /// 【返回】本次是否真的调用了。
+    callExitHookOnce(): boolean {
+        // 已经调过：跳过。
+        if (this.exitHookCalled) {
+            return false;
+        }
+        // 置闸门（先置，避免钩子内部再次触发退出导致递归）。
+        this.exitHookCalled = true;
+        // 调钩子（失败由 HookCaller 记 L2，不抛）。
+        this.callLifecycle('on_game_exit');
+        // 报告已调用。
+        return true;
+    }
+
+    /// `on_game_exit` 是否已调用过（诊断/测试用）。
+    exitHookWasCalled(): boolean {
+        // 返回闸门状态。
+        return this.exitHookCalled;
     }
 }
