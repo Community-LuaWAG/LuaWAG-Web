@@ -29,6 +29,7 @@ import type { ImageDecoder } from '../image/image-decoder';
 import type { FontDecoder } from '../text/font-decoder';
 import { FontLibrary } from '../text/font';
 import type { ControlChannel } from '../control/control';
+import type { ToyBridge } from '../toy/bridge';
 
 /// 呈现方式：letterbox 或 stretch。
 export type PresentMode = 'letterbox' | 'stretch';
@@ -51,6 +52,12 @@ export class Engine {
     ///   通道未建 ⇒ `wag.argv.start_node()` 返回 nil、`wag.control.take()` 恒 nil、
     ///   `publish` 静默无操作（与原生“`--control` 没给”同一判据）。
     public control: ControlChannel | null = null;
+    /// Toy 桥（D137–D145）。
+    ///
+    /// 【为什么默认 null】只有 `boot()` 才拿得到 SDK / 日志器；桥未建 ⇒
+    ///   `wag.toy.available()` 恒 false、请求立刻得到 unsupported（D144）。
+    ///   非 Toy 构建由 boot 建一个“无 SDK”的桥，所以正常启动后它不会是 null。
+    public toy: ToyBridge | null = null;
     /// 状态机（暂停源、目标帧率、退出请求）。
     public readonly state = new EngineStateMachine();
     /// 视口（render 矩形 + 策略 + 派生变换）。

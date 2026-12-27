@@ -25,6 +25,8 @@ import { Renderer } from './gfx/renderer';
 import { BrowserAudioDevice } from './audio/browser-device';
 import { makeDisplayProvider } from './platform/display';
 import { parseUrlOptions } from './platform/url-options';
+import { waitForToySdk, type ToySdkLike } from './toy/sdk';
+import { TOY_SDK_WAIT_MS } from './toy/sdk';
 // worklet 模块地址（Vite 把 worklet.ts 编成独立模块并给出 URL）。
 import audioWorkletUrl from './audio/worklet.ts?worker&url';
 
@@ -155,6 +157,15 @@ async function main(): Promise<void> {
     // 启动参数（D117）：`?start_node=` 或 `?start-node=` 的原样值。
     // 【为什么不解释】原生 `--start-node` 由游戏脚本解释，引擎只搬运字符串。
     const startNode = urlOptions.startNode;
+    // Toy SDK（D139 / D140）：只有 Toy 构建才等；普通构建不读 window.toy。
+    //
+    // 【为什么等 10 秒后直接报错】用户确认：等不到就直接报错退出，不让脚本
+    //   自己等、也不让引擎带病进帧循环（错误由下面的 main().catch 显示）。
+    let toySdk: ToySdkLike | null = null;
+    if (__WAG_TOY__) {
+        // 等 SDK 就绪（超时抛错）。
+        toySdk = await waitForToySdk(TOY_SDK_WAIT_MS);
+    }
     // 启动（异步部分）；带上三个同步解码器的模块地址与渲染器。
     const { lua, engine } = await boot(wasmUri, bundleContentProvider(), {
         ogg: oggModuleUrl,
@@ -165,6 +176,7 @@ async function main(): Promise<void> {
         display,
         startNode,
         control,
+        toy: toySdk,
     });
     // 导出入口（D99）：供冒烟与人工在控制台读取诊断文本。
     //

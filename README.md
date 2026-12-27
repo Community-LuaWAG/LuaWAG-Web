@@ -20,7 +20,7 @@ LuaWAG 的浏览器移植：用 Lua 写游戏逻辑，引擎跑在 WebGL2 上。
 | 音频 | Web Audio：AudioWorklet 里自写混音器；WAV 纯 TS 解码，OGG 用 vendored stb_vorbis |
 | 图片 / 字体 | vendored stb_image / stb_truetype（同步解码，WASM 单文件内嵌） |
 | 构建 | Vite + esbuild，类型检查 `tsc --noEmit` |
-| 测试 | vitest（Node 环境，42 文件 / 314 条） |
+| 测试 | vitest（Node 环境，44 文件 / 331 条） |
 
 **没有用 Emscripten。** 引擎核与绑定层是 TypeScript 重写（原 C++ 源码只作为行为规格），不存在“把 C++ 引擎编译到 WASM”这一步；构建和运行都不需要 Emscripten。仓库里的 WASM 全是第三方运行时的 vendored 产物：wasmoon 的 Lua VM 来自上游构建，stb_image / stb_vorbis / stb_truetype 是本仓库 `decoder.c` 外壳的构建产物；它们都以 `dist/` 提交进仓库（来源与复现步骤见 `third_party/*/UPSTREAM.md`）。所以克隆下来 `npm ci` 就能构建、能跑，不需要装 Emscripten 工具链。
 
@@ -53,6 +53,7 @@ npm run dev
 
 ```bash
 npm run build        # tsc --noEmit && vite build，产物在 dist/
+npm run build:toy    # Toy 构建：静态加载 B 站 Toy SDK，相对 base（/toy/<slug>/ 用）
 ```
 
 `dist/` 是纯静态文件，随便找个静态服务器就能跑；仓库自带一个：
@@ -116,6 +117,9 @@ tools/                   清单生成、静态服务器、浏览器探针（截�
 
 - **没有持久化。** 脚本读写的文件（回放、诊断、存档）都在 wasmoon 的 MEMFS 里，刷新页面就没了。OPFS / IndexedDB 还没接。
 - **没有 `wag.light`、没有 `wag.steam`。** 光照与 Steam 是原生独有的两块，本移植未实现。
+- **Toy 当前只支持 Web 端。** `npm run build:toy` 的 Toy 构建对接 B 站 Toy SDK（`wag.toy`），
+  但仅做 Web 端（PC 浏览器）；App 专属能力（容器/播放器控制、页面关闭通知、相册、分享）
+  当前版本不支持，也没有触屏输入。见 [Toy API](doc/90-原语与API/ToyAPI.md)。
 - **没有 `--no-focus-pause`。** 失焦默认暂停源在 Web 版是有的，但没有启动开关去关掉它。
 - **没有窗口拖拽。** `info.dragging` 恒为 `false`；`Lumi.Basic.drag_pause` 会装载但永远不会触发。
 - **没有热重载。** 脚本改动要重建（开发时靠 Vite 的整页刷新）。

@@ -55,6 +55,9 @@ import { makeControlFs } from '../control/memfs-fs';
 import type { ControlMemFs } from '../control/memfs-fs';
 import { installArgvApi } from '../api/argv';
 import { installControlApi } from '../api/control';
+import { installToyApi } from '../api/toy';
+import { ToyBridge } from '../toy/bridge';
+import type { ToySdkLike } from '../toy/sdk';
 
 /// 虚拟安装根。
 export const INSTALL_ROOT = '/game';
@@ -114,6 +117,11 @@ export interface BootOptions extends BootDecoders {
     ///
     /// 【为什么默认关】与原生 `--control` 没给时同一判据：一个字节也不读写。
     control?: boolean;
+    /// Toy SDK（D137–D145；浏览器 Toy 构建传 `window.toy`；普通构建与 Node 测试不传）。
+    ///
+    /// 【为什么从这里注入】桥要拿 SDK 与引擎日志；SDK 的等待在入口层做（D140），
+    ///   boot 只接收“已经就绪的 SDK”或 null。
+    toy?: ToySdkLike | null;
 }
 
 /// 启动引擎：建状态、装 API、挂内容、跑引导脚本。
@@ -238,6 +246,14 @@ export async function boot(wasmUri: string, provider: ContentProvider, options?:
             INSTALL_ROOT,
         );
     }
+    // 4.7) Toy 桥（D137–D145）：两种构建都建（非 Toy 传 null，桥自己给出 stub 行为）。
+    //
+    // 【为什么总是建桥】D144：非 Toy 构建下 `wag.toy` 表仍注册、请求一律
+    //   unsupported；脚本不需要写两套分支。
+    engine.toy = new ToyBridge(options?.toy ?? null, {
+        // 队列满时记一条 L2（走引擎日志的 toy 类）。
+        log: (message) => engine.log.warn('toy', message, Date.now()),
+    });
     // 5) 在全局 wag 表上注册所有 API。
     openWag(api.luaCtx);
     // 按分组注册。
@@ -258,6 +274,7 @@ export async function boot(wasmUri: string, provider: ContentProvider, options?:
     installFontApi(api);
     installArgvApi(api);
     installControlApi(api);
+    installToyApi(api);
     // 弹掉 wag 表（openWag 留了一张在栈顶）。
     api.luaCtx.api.lua_settop(api.luaCtx.L, api.luaCtx.api.lua_gettop(api.luaCtx.L) - 1);
     // 6) 发布 install_root。
