@@ -152,6 +152,7 @@ const KEYS = {
     Enter: { key: 'Enter', code: 'Enter', keyCode: 13 },
     KeyR: { key: 'r', code: 'KeyR', keyCode: 82 },
     KeyP: { key: 'p', code: 'KeyP', keyCode: 80 },
+    KeyZ: { key: 'z', code: 'KeyZ', keyCode: 90 },
     KeyA: { key: 'a', code: 'KeyA', keyCode: 65 },
     KeyD: { key: 'd', code: 'KeyD', keyCode: 68 },
     Escape: { key: 'Escape', code: 'Escape', keyCode: 27 },
