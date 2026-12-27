@@ -8,6 +8,22 @@ LuaWAG 的浏览器移植：用 Lua 写游戏逻辑，引擎跑在 WebGL2 上。
 
 > 这不是原生引擎的完整镜像：`wag.light`（2D 光照）和 Steam 集成当前版本不支持。完整清单见 [已知限制](#已知限制)。
 
+## 技术栈
+
+| 层 | 用什么 |
+|---|---|
+| 引擎核 | TypeScript（strict，ES2022），全部重写，不是 C++ 的包装 |
+| Lua 运行时 | [wasmoon-lua5.1](https://github.com/JX3BOX/wasmoon-lua5.1)（PUC Lua 5.1.5，编成 WASM；vendored 产物） |
+| 图形 | WebGL2 + GLSL ES 3.00（自定义片元 `#version 330 core` 由引擎机械迁移） |
+| 窗口 / 帧循环 | `<canvas>` + `requestAnimationFrame`；固定 `dtg = 1/60`，节拍用原生同款 deadline 模型 |
+| 输入 | DOM Keyboard / Mouse 事件 + Pointer Lock + Gamepad API |
+| 音频 | Web Audio：AudioWorklet 里自写混音器；WAV 纯 TS 解码，OGG 用 vendored stb_vorbis |
+| 图片 / 字体 | vendored stb_image / stb_truetype（同步解码，WASM 单文件内嵌） |
+| 构建 | Vite + esbuild，类型检查 `tsc --noEmit` |
+| 测试 | vitest（Node 环境，42 文件 / 314 条） |
+
+**没有用 Emscripten。** 引擎核与绑定层是 TypeScript 重写（原 C++ 源码只作为行为规格），不存在“把 C++ 引擎编译到 WASM”这一步；构建和运行都不需要 Emscripten。仓库里的 WASM 全是第三方运行时的 vendored 产物：wasmoon 的 Lua VM 来自上游构建，stb_image / stb_vorbis / stb_truetype 是本仓库 `decoder.c` 外壳的构建产物；它们都以 `dist/` 提交进仓库（来源与复现步骤见 `third_party/*/UPSTREAM.md`）。所以克隆下来 `npm ci` 就能构建、能跑，不需要装 Emscripten 工具链。
+
 ## 快速开始
 
 需要 Node（仓库开发用 Node 24）与一个支持 WebGL2 的现代浏览器。
