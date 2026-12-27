@@ -42,6 +42,46 @@ function fail(lc: LuaCtx, message: string): never {
     throw new Error('unreachable: luaFail 未抛出');
 }
 
+/// 读一个可选整数字段并校验范围；缺省返回 undefined。
+///
+/// 【为什么不用 `tableFieldNumber`】那个函数把“缺失”和“类型错”都返回
+///   undefined，没法区分；这里要分别处理（缺失用默认、类型错报 L3）。
+function optionalIntField(
+    ctx: LuaCtx,
+    tableIdx: number,
+    field: string,
+    lo: number,
+    hi: number,
+    where: string,
+): number | undefined {
+    // 取字段。
+    ctx.api.lua_getfield(ctx.L, tableIdx, field);
+    // 类型。
+    const t = ctx.api.lua_type(ctx.L, -1);
+    // 缺失：弹掉后返回 undefined。
+    if (t === 0 || t === -1) {
+        ctx.api.lua_settop(ctx.L, ctx.api.lua_gettop(ctx.L) - 1);
+        return undefined;
+    }
+    // 必须是数字。
+    if (t !== 3) {
+        // 记类型名再弹掉。
+        const tn = ctx.api.lua_typename(ctx.L, t);
+        ctx.api.lua_settop(ctx.L, ctx.api.lua_gettop(ctx.L) - 1);
+        return fail(ctx, `[L3] ${where}.${field} 必须是整数，got ${tn}`);
+    }
+    // 取值。
+    const n = ctx.api.lua_tonumber(ctx.L, -1);
+    // 弹掉。
+    ctx.api.lua_settop(ctx.L, ctx.api.lua_gettop(ctx.L) - 1);
+    // 必须是范围内整数。
+    if (!Number.isInteger(n) || n < lo || n > hi) {
+        return fail(ctx, `[L3] ${where}.${field} 必须是 ${lo}..${hi} 的整数，got ${n}`);
+    }
+    // 返回。
+    return n;
+}
+
 /// 读可选的表参数（缺省 / nil ⇒ undefined）。
 function optionalTable(ctx: LuaCtx, idx: number, where: string): number | undefined {
     // 缺省：不算错。
@@ -88,43 +128,6 @@ function optionalStringArray(ctx: LuaCtx, idx: number, where: string): string[] 
     }
     // 返回。
     return out;
-}
-
-/// 读一个可选整数字段并校验范围；缺省返回 undefined。
-function optionalIntField(
-    ctx: LuaCtx,
-    tableIdx: number,
-    field: string,
-    lo: number,
-    hi: number,
-    where: string,
-): number | undefined {
-    // 取字段。
-    ctx.api.lua_getfield(ctx.L, tableIdx, field);
-    // 类型。
-    const t = ctx.api.lua_type(ctx.L, -1);
-    // 缺失：弹掉后返回 undefined。
-    if (t === 0 || t === -1) {
-        ctx.api.lua_settop(ctx.L, ctx.api.lua_gettop(ctx.L) - 1);
-        return undefined;
-    }
-    // 必须是数字。
-    if (t !== 3) {
-        // 记类型名再弹掉。
-        const tn = ctx.api.lua_typename(ctx.L, t);
-        ctx.api.lua_settop(ctx.L, ctx.api.lua_gettop(ctx.L) - 1);
-        return fail(ctx, `[L3] ${where}.${field} 必须是整数，got ${tn}`);
-    }
-    // 取值。
-    const n = ctx.api.lua_tonumber(ctx.L, -1);
-    // 弹掉。
-    ctx.api.lua_settop(ctx.L, ctx.api.lua_gettop(ctx.L) - 1);
-    // 必须是范围内整数。
-    if (!Number.isInteger(n) || n < lo || n > hi) {
-        return fail(ctx, `[L3] ${where}.${field} 必须是 ${lo}..${hi} 的整数，got ${n}`);
-    }
-    // 返回。
-    return n;
 }
 
 /// 读一个可选周期字段。
