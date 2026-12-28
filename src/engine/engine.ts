@@ -30,6 +30,7 @@ import type { FontDecoder } from '../text/font-decoder';
 import { FontLibrary } from '../text/font';
 import type { ControlChannel } from '../control/control';
 import type { ToyBridge } from '../toy/bridge';
+import type { FileTransfer } from '../platform/file-transfer';
 
 /// 呈现方式：letterbox 或 stretch。
 export type PresentMode = 'letterbox' | 'stretch';
@@ -58,6 +59,12 @@ export class Engine {
     ///   `wag.toy.available()` 恒 false、请求立刻得到 unsupported（D144）。
     ///   非 Toy 构建由 boot 建一个“无 SDK”的桥，所以正常启动后它不会是 null。
     public toy: ToyBridge | null = null;
+    /// 文件存取桥（D146–D152）。
+    ///
+    /// 【为什么默认 null】宿主由浏览器入口注入；Node 测试不传 ⇒
+    ///   `wag.fs.pick()` 立刻得到 unsupported、`download` 无操作（D149）。
+    ///   boot() 总是建桥对象（宿主可为 null），正常启动后不会是 null。
+    public file: FileTransfer | null = null;
     /// 状态机（暂停源、目标帧率、退出请求）。
     public readonly state = new EngineStateMachine();
     /// 视口（render 矩形 + 策略 + 派生变换）。

@@ -58,6 +58,8 @@ import { installControlApi } from '../api/control';
 import { installToyApi } from '../api/toy';
 import { ToyBridge } from '../toy/bridge';
 import type { ToySdkLike } from '../toy/sdk';
+import { FileTransfer } from '../platform/file-transfer';
+import type { FileHost } from '../platform/file-transfer';
 
 /// 虚拟安装根。
 export const INSTALL_ROOT = '/game';
@@ -122,6 +124,11 @@ export interface BootOptions extends BootDecoders {
     /// 【为什么从这里注入】桥要拿 SDK 与引擎日志；SDK 的等待在入口层做（D140），
     ///   boot 只接收“已经就绪的 SDK”或 null。
     toy?: ToySdkLike | null;
+    /// 文件存取宿主（D146–D152；浏览器入口传 `BrowserFileHost`；Node 测试不传）。
+    ///
+    /// 【为什么从这里注入】`FileTransfer` 不碰 DOM；真正的下载 / 选择框由入口层
+    ///   提供的宿主完成。不传 ⇒ 桥给出 unsupported / 无操作（D149）。
+    fileHost?: FileHost | null;
 }
 
 /// 启动引擎：建状态、装 API、挂内容、跑引导脚本。
@@ -253,6 +260,14 @@ export async function boot(wasmUri: string, provider: ContentProvider, options?:
     engine.toy = new ToyBridge(options?.toy ?? null, {
         // 队列满时记一条 L2（走引擎日志的 toy 类）。
         log: (message) => engine.log.warn('toy', message, Date.now()),
+    });
+    // 4.8) 文件存取桥（D146–D152）：两种构建都建（无宿主 ⇒ stub 行为）。
+    //
+    // 【为什么总是建桥】D149：`wag.fs` 表在 Node / 非浏览器下仍存在，
+    //   `pick()` 得到 unsupported；脚本不需要写两套分支。
+    engine.file = new FileTransfer(options?.fileHost ?? null, {
+        // 队列满 / 下载失败时记一条 L2（走引擎日志的 fs 类）。
+        log: (message) => engine.log.warn('fs', message, Date.now()),
     });
     // 5) 在全局 wag 表上注册所有 API。
     openWag(api.luaCtx);

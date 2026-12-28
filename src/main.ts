@@ -27,6 +27,7 @@ import { makeDisplayProvider } from './platform/display';
 import { parseUrlOptions } from './platform/url-options';
 import { waitForToySdk, type ToySdkLike } from './toy/sdk';
 import { TOY_SDK_WAIT_MS } from './toy/sdk';
+import { BrowserFileHost } from './platform/file-transfer-browser';
 // worklet 模块地址（Vite 把 worklet.ts 编成独立模块并给出 URL）。
 import audioWorkletUrl from './audio/worklet.ts?worker&url';
 
@@ -177,6 +178,8 @@ async function main(): Promise<void> {
         startNode,
         control,
         toy: toySdk,
+        // 文件存取宿主（D146–D152）：下载 / 选择框是浏览器能力。
+        fileHost: new BrowserFileHost(),
     });
     // 导出入口（D99）：供冒烟与人工在控制台读取诊断文本。
     //
