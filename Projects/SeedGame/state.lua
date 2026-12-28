@@ -27,6 +27,9 @@ local M = {
     menu_index = 1,
     pause_index = 1,
     last_replay_saved = false,
+    -- 【Web 移植 D146–D152】文件选择是异步的：等待期间标记 + 菜单提示文本。
+    replay_picking = false,
+    menu_hint = nil,
 
     pause_pending = false,
     pause_image = nil,

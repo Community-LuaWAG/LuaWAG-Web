@@ -4,9 +4,11 @@
 --  单槽 rep：只保存最后一次。
 --  记录的是每个逻辑帧的三个输入边沿/状态：left / right / jump。
 --  不记录暂停（暂停期间不推进逻辑），不记录渲染帧率。
+--
+--  【Web 移植 D146–D152】回放文件不再写 MEMFS：保存走 `wag.fs.download`
+--  （浏览器下载），读取走 `wag.fs.pick` / `wag.fs.poll`（文件选择框）。
+--  格式与解析逻辑不变，只是把读写从 io 换成字符串。
 -- =============================================================================
-
-local resolve = require("WagLib.resolve")
 
 local GRAINS_PER_SECOND = 60
 
@@ -15,17 +17,11 @@ local R = {
     recording = false,
     playing = false,
     index = 1,
-    saved_path = nil,
+    saved_name = nil,
+    pending_id = nil,
     elapsed_grains = 0,
     total_grains = 0,
 }
-
--- 单槽 rep 的文件路径。
-local function path()
-    -- 用户规定：rep 文件放在 exe 同目录；后缀随意。
-    local root = wag.install_root or "."
-    return root .. "/seedgame.rep"
-end
 
 -- 清空内存中的录像帧。
 local function clear_frames()
@@ -57,81 +53,125 @@ function R.record(controls, dt)
     R.elapsed_grains = R.elapsed_grains + step * GRAINS_PER_SECOND
 end
 
--- 把内存录像写成单槽 rep 文件。
+-- 把内存录像写成单槽 rep 文本，并交给浏览器下载。
 function R.save()
     if not R.recording then
         return false, "not recording"
     end
-    local p = path()
-    local f, err = io.open(p, "wb")
-    if f == nil then
-        return false, tostring(err)
-    end
+    -- 【Web 移植 D146–D152】先拼成字符串，不再写 MEMFS。
     local grains = math.floor(R.elapsed_grains + 0.5)
     R.total_grains = grains
-    f:write("seedgame-rep 2\n")
-    f:write(tostring(#R.frames), "\n")
-    f:write(tostring(grains), "\n")
+    local lines = { "seedgame-rep 2\n", tostring(#R.frames), "\n", tostring(grains), "\n" }
     for i = 1, #R.frames do
         local c = R.frames[i]
-        f:write(c.left and "1" or "0", " ",
-                c.right and "1" or "0", " ",
-                c.jump and "1" or "0", "\n")
+        lines[#lines + 1] = (c.left and "1" or "0") .. " " ..
+            (c.right and "1" or "0") .. " " ..
+            (c.jump and "1" or "0") .. "\n"
     end
-    f:close()
-    R.saved_path = p
+    local text = table.concat(lines)
+    -- 下载文件名（用户规定后缀随意；这里固定 .rep）。
+    local name = "seedgame.rep"
+    wag.fs.download(name, text)
+    R.saved_name = name
     wag.log.info("seedgame", string.format("rep saved frames=%d", #R.frames))
     return true
 end
 
--- 读取单槽 rep 文件。
-function R.load()
-    local p = path()
-    local f = io.open(p, "rb")
-    if f == nil then
-        return false, "no replay"
+-- 从文本解析 rep；成功时返回 true，失败时返回 false, 错误文本。
+-- 【Web 移植 D146–D152】解析逻辑与原生相同，只是从字符串读，不再用 io。
+local function parse(text)
+    -- 换行统一成 LF（浏览器下载 / 手工编辑可能带 CRLF；否则头部 magic 会多出 \r）。
+    text = text:gsub("\r\n", "\n"):gsub("\r", "\n")
+    -- 按行切分（保留空行，交给下面的校验）。
+    local lines = {}
+    local pos = 1
+    while true do
+        local nl = text:find("\n", pos, true)
+        if nl == nil then
+            lines[#lines + 1] = text:sub(pos)
+            break
+        end
+        lines[#lines + 1] = text:sub(pos, nl - 1)
+        pos = nl + 1
     end
 
-    local magic = f:read("*l")
-    local count = tonumber(f:read("*l"))
+    local magic = lines[1]
+    local count = tonumber(lines[2])
     if count == nil or count < 0 or
        (magic ~= "seedgame-rep 1" and magic ~= "seedgame-rep 2") then
-        f:close()
         return false, "bad header"
     end
 
     local grains = count
+    local next_line = 3
     if magic == "seedgame-rep 2" then
-        grains = tonumber(f:read("*l"))
+        grains = tonumber(lines[3])
         if grains == nil or grains < 0 then
-            f:close()
             return false, "bad grains"
         end
+        next_line = 4
     end
 
     local frames = {}
     for i = 1, count do
-        local line = f:read("*l")
+        local line = lines[next_line + i - 1]
         if line == nil then
-            f:close()
             return false, "truncated"
         end
         local a, b, c = line:match("^([01])%s+([01])%s+([01])%s*$")
         if a == nil then
-            f:close()
             return false, "bad frame " .. tostring(i)
         end
         frames[i] = { left = a == "1", right = b == "1", jump = c == "1" }
     end
-    f:close()
 
     R.frames = frames
     R.total_grains = grains
     R.elapsed_grains = 0
-    R.saved_path = p
     wag.log.info("seedgame", string.format("rep loaded frames=%d grains=%d",
         #frames, grains))
     return true
+end
+
+-- 是否正在等待文件选择结果。
+function R.is_waiting()
+    return R.pending_id ~= nil
+end
+
+-- 请求玩家选择 rep 文件（Web 移植：文件选择框是异步的）。
+-- 返回请求 id；结果用 R.poll_load() 取。
+function R.request_load()
+    R.pending_id = wag.fs.pick().id
+    return R.pending_id
+end
+
+-- 检查选择结果。
+-- 返回 "pending"（还没选完）、"ok"（已加载）、"failed"（取消/读取失败/格式错）、
+-- "idle"（没有待处理的请求）。
+function R.poll_load()
+    if R.pending_id == nil then
+        return "idle"
+    end
+    local results = wag.fs.poll().results
+    local result = nil
+    for i = 1, #results do
+        if results[i].id == R.pending_id then
+            result = results[i]
+        end
+    end
+    if result == nil then
+        return "pending"
+    end
+    R.pending_id = nil
+    if not result.ok then
+        return "failed", result.error.type
+    end
+    local ok, err = parse(result.value.content)
+    if not ok then
+        return "failed", err
+    end
+    R.saved_name = result.value.name
+    return "ok"
 end
 
 -- 开始回放已加载的录像。

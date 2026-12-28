@@ -1,4 +1,4 @@
-# LuaWAG-Web
+﻿# LuaWAG-Web
 
 LuaWAG 的浏览器移植：用 Lua 写游戏逻辑，引擎跑在 WebGL2 上。
 
@@ -20,7 +20,7 @@ LuaWAG 的浏览器移植：用 Lua 写游戏逻辑，引擎跑在 WebGL2 上。
 | 音频 | Web Audio：AudioWorklet 里自写混音器；WAV 纯 TS 解码，OGG 用 vendored stb_vorbis |
 | 图片 / 字体 | vendored stb_image / stb_truetype（同步解码，WASM 单文件内嵌） |
 | 构建 | Vite + esbuild，类型检查 `tsc --noEmit` |
-| 测试 | vitest（Node 环境，44 文件 / 331 条） |
+| 测试 | vitest（Node 环境，47 文件 / 349 条） |
 
 **没有用 Emscripten。** 引擎核与绑定层是 TypeScript 重写（原 C++ 源码只作为行为规格），不存在“把 C++ 引擎编译到 WASM”这一步；构建和运行都不需要 Emscripten。仓库里的 WASM 全是第三方运行时的 vendored 产物：wasmoon 的 Lua VM 来自上游构建，stb_image / stb_vorbis / stb_truetype 是本仓库 `decoder.c` 外壳的构建产物；它们都以 `dist/` 提交进仓库（来源与复现步骤见 `third_party/*/UPSTREAM.md`）。所以克隆下来 `npm ci` 就能构建、能跑，不需要装 Emscripten 工具链。
 
@@ -93,7 +93,7 @@ Lumis/                   增强库源码区（不预载；当前为空，只有�
 src/                     TypeScript 引擎（api / engine / gfx / audio / input / diagnostics …）
 third_party/             vendored 构建产物（wasmoon、stb_image、stb_vorbis、stb_truetype）
 doc/                     游戏开发者文档（按原生 doc/ 的目录结构）
-tests/                   vitest（Node，42 个文件 / 314 条）
+tests/                   vitest（Node，47 个文件 / 349 条）
 tools/                   清单生成、静态服务器、浏览器探针（截图 / 按键 / 性能）
 ```
 
@@ -115,7 +115,7 @@ tools/                   清单生成、静态服务器、浏览器探针（截�
 
 这些是当前版本的真实状态，不是待办清单的修辞：
 
-- **没有持久化。** 脚本读写的文件（回放、诊断、存档）都在 wasmoon 的 MEMFS 里，刷新页面就没了。OPFS / IndexedDB 还没接。
+- **没有自动持久化。** 脚本读写的文件（回放、诊断、存档）都在 wasmoon 的 MEMFS 里，刷新页面就没了；OPFS / IndexedDB 没有接。需要跨会话保留的数据，用 `wag.fs.download` 手动存成下载文件、`wag.fs.pick` 选回来（只做文本，见 [文件存取](doc/90-原语与API/文件存取.md)）。
 - **没有 `wag.light`、没有 `wag.steam`。** 光照与 Steam 是原生独有的两块，本移植未实现。
 - **Toy 当前只支持 Web 端。** `npm run build:toy` 的 Toy 构建对接 B 站 Toy SDK（`wag.toy`），
   但仅做 Web 端（PC 浏览器）；App 专属能力（容器/播放器控制、页面关闭通知、相册、分享）
@@ -130,7 +130,7 @@ tools/                   清单生成、静态服务器、浏览器探针（截�
 ## 测试与探针
 
 ```bash
-npm test             # vitest：42 文件 / 314 条（Node，不需要浏览器）
+npm test             # vitest：47 文件 / 349 条（Node，不需要浏览器）
 npm run typecheck    # tsc --noEmit
 ```
 

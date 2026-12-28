@@ -58,6 +58,8 @@ local function return_menu()
     M.pause_pending = false
     M.pause_ignore = false
     M.pause_image = nil
+    -- 【Web 移植 D146–D152】回到菜单时清掉上一次的文件存取提示。
+    M.menu_hint = nil
     menu.goto("seedgame:menu")
     game.clear()
     if was_paused then
@@ -68,8 +70,14 @@ end
 
 -- 保存当前录像后回到主菜单。
 local function save_and_menu()
-    game.save_replay()
+    -- 【Web 移植 D146–D152】保存 = 浏览器下载；回到菜单后给一句提示。
+    local ok = game.save_replay()
     return_menu()
+    if ok then
+        M.menu_hint = "回放已保存为下载文件：" .. tostring(replay.saved_name)
+    else
+        M.menu_hint = "回放保存失败（本局尚未录制）"
+    end
 end
 
 -- 从回放进入回放暂停。
@@ -97,13 +105,8 @@ local function resume_replay()
     wag.log.info("seedgame", "replay resume")
 end
 
--- 读取 rep 并开始回放。
-local function start_replay()
-    local ok = replay.load()
-    if not ok then
-        wag.log.warn("seedgame", "no replay")
-        return
-    end
+-- 开始播放已加载的 rep（Web 移植 D146–D152：选择文件是异步的，读完后才走到这里）。
+local function begin_loaded_replay()
     game.start(false)
     if not replay.begin_playback() then
         wag.log.warn("seedgame", "empty replay")
@@ -114,6 +117,36 @@ local function start_replay()
     M.fps = 60.0
     menu.goto("seedgame:replay")
     wag.log.info("seedgame", "replay started")
+end
+
+-- 读取 rep 并开始回放。
+-- 【Web 移植 D146–D152】不再同步读 MEMFS：先请求文件选择框，结果在菜单帧轮询。
+local function start_replay()
+    if M.replay_picking then
+        return
+    end
+    replay.request_load()
+    M.replay_picking = true
+    M.menu_hint = "请在文件选择框中选择回放文件…"
+end
+
+-- 每帧检查文件选择结果（菜单态调用）。
+local function poll_replay_pick()
+    if not M.replay_picking then
+        return
+    end
+    local status, detail = replay.poll_load()
+    if status == "pending" then
+        return
+    end
+    M.replay_picking = false
+    if status == "ok" then
+        M.menu_hint = nil
+        begin_loaded_replay()
+        return
+    end
+    M.menu_hint = "回放读取失败：" .. tostring(detail)
+    wag.log.warn("seedgame", "replay load failed: " .. tostring(detail))
 end
 
 -- 回放播放到末尾后的收尾。
@@ -245,6 +278,11 @@ function MainFrameFunc(info)
     end
 
     if M.mode == "menu" then
+        -- 【Web 移植 D146–D152】文件选择结果在菜单帧轮询；等待期间不响应菜单输入。
+        if M.replay_picking then
+            poll_replay_pick()
+            return
+        end
         local action = menu.update_main()
         if action == "start" then
             game.start()
